@@ -1,0 +1,141 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --surface: 6 9 14;
+}
+
+* {
+  border-color: rgb(38 52 74 / 0.6);
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background:
+    radial-gradient(1000px 600px at 15% -10%, rgb(25 191 183 / 0.08), transparent 60%),
+    radial-gradient(800px 500px at 95% 0%, rgb(130 108 255 / 0.08), transparent 55%),
+    #06090e;
+  color: #e7edf5;
+  font-family:
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    Helvetica,
+    Arial,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: rgb(61 214 207 / 0.28);
+}
+
+*:focus-visible {
+  outline: 2px solid #3dd6cf;
+  outline-offset: 2px;
+}
+
+@layer components {
+  .surface {
+    @apply rounded-xl border border-ink-700/70 bg-ink-900/70 backdrop-blur;
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-ink-600 bg-ink-800 px-3.5 py-2 text-sm font-medium text-slate-100 transition hover:border-brand-500/60 hover:bg-ink-700 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-primary {
+    @apply border-transparent bg-brand-500 text-ink-950 hover:bg-brand-400;
+  }
+
+  .btn-danger {
+    @apply border-red-500/40 text-red-300 hover:border-red-400 hover:bg-red-500/10;
+  }
+
+  .input {
+    @apply w-full rounded-lg border border-ink-600 bg-ink-950/80 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-brand-500 focus:outline-none;
+  }
+
+  .label {
+    @apply mb-1.5 block text-sm font-medium text-slate-300;
+  }
+
+  .chip {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-ink-600 bg-ink-800/80 px-2.5 py-1 text-xs text-slate-300;
+  }
+
+  .link {
+    @apply text-brand-300 underline-offset-4 hover:underline;
+  }
+
+  .markdown {
+    @apply text-[15px] leading-7 text-slate-200;
+  }
+  .markdown h1 {
+    @apply mb-3 mt-5 text-xl font-semibold text-white;
+  }
+  .markdown h2 {
+    @apply mb-2 mt-5 text-lg font-semibold text-white;
+  }
+  .markdown h3 {
+    @apply mb-2 mt-4 text-base font-semibold text-white;
+  }
+  .markdown p {
+    @apply mb-3;
+  }
+  .markdown ul {
+    @apply mb-3 list-disc space-y-1 pl-6;
+  }
+  .markdown ol {
+    @apply mb-3 list-decimal space-y-1 pl-6;
+  }
+  .markdown blockquote {
+    @apply mb-3 border-l-2 border-brand-500/50 pl-4 text-slate-400;
+  }
+  .markdown a {
+    @apply text-brand-300 underline underline-offset-2;
+  }
+  .markdown code {
+    @apply rounded bg-ink-800 px-1.5 py-0.5 font-mono text-[13px] text-brand-300;
+  }
+  .markdown pre {
+    @apply mb-4 overflow-x-auto rounded-lg border border-ink-700 bg-ink-950 p-4;
+  }
+  .markdown pre code {
+    @apply bg-transparent p-0 text-[13px] text-slate-200;
+  }
+  .markdown table {
+    @apply mb-4 w-full border-collapse text-sm;
+  }
+  .markdown th,
+  .markdown td {
+    @apply border border-ink-700 px-3 py-2 text-left;
+  }
+  .markdown hr {
+    @apply my-5 border-ink-700;
+  }
+
+  .scroll-thin {
+    scrollbar-width: thin;
+    scrollbar-color: #26344a transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
