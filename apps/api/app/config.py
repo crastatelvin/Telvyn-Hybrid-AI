@@ -1,0 +1,142 @@
+"""Application configuration.
+
+Every required secret is validated at boot. Production refuses insecure defaults.
+"""
+
+from __future__ import annotations
+
+import base64
+from functools import lru_cache
+
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_INSECURE_MARKERS = ("change-me", "changeme", "secret", "password")
+
+
+def _decode_master_key(value: str) -> bytes:
+    padded = value + "=" * (-len(value) % 4)
+    try:
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+    except (ValueError, UnicodeEncodeError) as exc:
+        raise ValueError("TELVYN_MASTER_KEY must be URL-safe base64") from exc
+    if len(raw) != 32:
+        raise ValueError("TELVYN_MASTER_KEY must decode to exactly 32 bytes")
+    return raw
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        populate_by_name=True,
+    )
+
+    app_name: str = Field("Telvyn", alias="TELVYN_APP_NAME")
+    env: str = Field("development", alias="TELVYN_ENV")
+    log_level: str = Field("INFO", alias="TELVYN_LOG_LEVEL")
+
+    web_origin: str = Field("http://localhost:3000", alias="TELVYN_WEB_ORIGIN")
+    cookie_secure: bool = Field(False, alias="TELVYN_COOKIE_SECURE")
+    cookie_domain: str | None = Field(None, alias="TELVYN_COOKIE_DOMAIN")
+    session_ttl_hours: int = Field(168, alias="TELVYN_SESSION_TTL_HOURS")
+    session_cookie: str = "telvyn_session"
+    csrf_cookie: str = "telvyn_csrf"
+
+    secret_key: str = Field(..., alias="TELVYN_SECRET_KEY")
+    master_key: str = Field(..., alias="TELVYN_MASTER_KEY")
+
+    database_url: str = Field(
+        "postgresql+asyncpg://telvyn:telvyn@localhost:5432/telvyn",
+        alias="DATABASE_URL",
+    )
+    redis_url: str = Field("redis://localhost:6379/0", alias="REDIS_URL")
+    rate_limit_backend: str = Field("memory", alias="TELVYN_RATE_LIMIT_BACKEND")
+    auto_create_tables: bool = Field(True, alias="TELVYN_AUTO_CREATE_TABLES")
+
+    default_provider: str = Field("ollama", alias="TELVYN_DEFAULT_PROVIDER")
+    default_model: str = Field("llama3.2:3b", alias="TELVYN_DEFAULT_MODEL")
+    ollama_base_url: str = Field("http://localhost:11434", alias="OLLAMA_BASE_URL")
+    provider_timeout_seconds: float = Field(90.0, alias="TELVYN_PROVIDER_TIMEOUT_SECONDS")
+    allow_private_provider_urls: bool = Field(False, alias="TELVYN_ALLOW_PRIVATE_PROVIDER_URLS")
+
+    chat_max_tokens: int = Field(1024, alias="TELVYN_CHAT_MAX_TOKENS")
+    chat_temperature: float = Field(0.3, alias="TELVYN_CHAT_TEMPERATURE")
+    chat_history_messages: int = Field(20, alias="TELVYN_CHAT_HISTORY_MESSAGES")
+    chat_max_context_chars: int = Field(32000, alias="TELVYN_CHAT_MAX_CONTEXT_CHARS")
+    chat_rate_limit_per_5m: int = Field(30, alias="TELVYN_CHAT_RATE_LIMIT_PER_5M")
+
+    max_upload_mb: int = Field(25, alias="TELVYN_MAX_UPLOAD_MB")
+
+    @field_validator("master_key")
+    @classmethod
+    def validate_master_key(cls, value: str) -> str:
+        _decode_master_key(value)
+        return value
+
+    @field_validator("secret_key")
+    @classmethod
+    def validate_secret_key(cls, value: str) -> str:
+        if len(value) < 32:
+            raise ValueError("TELVYN_SECRET_KEY must be at least 32 characters")
+        return value
+
+    @field_validator("cookie_domain", mode="before")
+    @classmethod
+    def empty_cookie_domain(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("log_level")
+    @classmethod
+    def validate_log_level(cls, value: str) -> str:
+        allowed = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+        upper = value.upper()
+        if upper not in allowed:
+            raise ValueError(f"log level must be one of {sorted(allowed)}")
+        return upper
+
+    @model_validator(mode="after")
+    def validate_production(self) -> Settings:
+        if self.env.lower() in {"production", "prod"}:
+            problems: list[str] = []
+            if not self.cookie_secure:
+                problems.append("TELVYN_COOKIE_SECURE must be true")
+            if self.auto_create_tables:
+                problems.append("TELVYN_AUTO_CREATE_TABLES must be false; run Alembic migrations")
+            for name, value in (
+                ("TELVYN_SECRET_KEY", self.secret_key),
+                ("TELVYN_MASTER_KEY", self.master_key),
+            ):
+                if any(marker in value.lower() for marker in _INSECURE_MARKERS):
+                    problems.append(f"{name} still contains an example value")
+            if problems:
+                raise ValueError("; ".join(problems))
+        return self
+
+    @property
+    def master_key_bytes(self) -> bytes:
+        return _decode_master_key(self.master_key)
+
+    @property
+    def web_origins(self) -> list[str]:
+        origins: list[str] = []
+        for raw in self.web_origin.split(","):
+            origin = raw.strip().rstrip("/")
+            if not origin:
+                continue
+            if "://" not in origin:
+                origin = f"https://{origin}"
+            origins.append(origin)
+        return origins
+
+    @property
+    def is_production(self) -> bool:
+        return self.env.lower() in {"production", "prod"}
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
