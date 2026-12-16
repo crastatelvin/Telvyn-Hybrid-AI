@@ -1,21 +1,41 @@
 # Environments
 .env
-.venv
-env/
+.env.*
+!.env.example
+.venv/
 venv/
+env/
 ENV/
 
 # Python
 __pycache__/
 *.py[cod]
 *$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
 
-# Local Data (ChromaDB)
+# Node / Next.js
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+npm-debug.log*
+
+# Local data (legacy Streamlit and new stack)
 data/
 chroma_db/
+.backups/
+backups/
 
 # Streamlit
 .streamlit/
+
+# Local overrides
+docker-compose.override.yml
 
 # OS
 .DS_Store

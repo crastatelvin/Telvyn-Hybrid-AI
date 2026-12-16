@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master, feat/production-platform]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    name: API lint and tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/api/pyproject.toml
+      - name: Install
+        working-directory: apps/api
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Ruff
+        working-directory: apps/api
+        run: ruff check app tests migrations
+      - name: Pytest
+        working-directory: apps/api
+        run: pytest -q
+
+  migrations:
+    name: PostgreSQL migration round-trip
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: telvyn
+          POSTGRES_PASSWORD: telvyn-ci-password
+          POSTGRES_DB: telvyn
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U telvyn -d telvyn"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql+asyncpg://telvyn:telvyn-ci-password@localhost:5432/telvyn
+      TELVYN_ENV: test
+      TELVYN_SECRET_KEY: ci-session-signing-key-that-is-at-least-32-characters
+      TELVYN_MASTER_KEY: bW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW0=
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/api/pyproject.toml
+      - name: Install
+        working-directory: apps/api
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Upgrade, downgrade, upgrade
+        working-directory: apps/api
+        run: |
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+
+  web:
+    name: Web lint, typecheck, build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install
+        working-directory: apps/web
+        run: npm ci --no-audit --no-fund
+      - name: Lint
+        working-directory: apps/web
+        run: npm run lint
+      - name: Typecheck
+        working-directory: apps/web
+        run: npm run typecheck
+      - name: Build
+        working-directory: apps/web
+        run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+
+  compose:
+    name: Compose configuration
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare environment
+        run: |
+          cp .env.example .env
+          python3 infra/scripts/generate_secrets.py
+      - name: Validate
+        run: docker compose --env-file .env -f infra/compose/docker-compose.yml config --quiet
+      - name: Validate optional profiles
+        run: docker compose --env-file .env -f infra/compose/docker-compose.yml --profile local-llm --profile graph config --quiet

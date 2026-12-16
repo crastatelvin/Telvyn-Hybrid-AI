@@ -1,263 +1,215 @@
 <div align="center">
 
-<img src="docs/images/telvyn-logo.png" alt="Telvyn logo" width="180"/>
+<img src="docs/images/telvyn-logo.png" alt="Telvyn logo" width="150"/>
 
-# 🧠 TELVYN
+# TELVYN
 
-### Hybrid Technical Architect — RAG-Powered Intelligence With Real-time Tool Integration
+### A self-hosted, multi-tenant AI workspace with your own keys
 
-[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![Streamlit](https://img.shields.io/badge/Streamlit-1.32%2B-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white)](https://streamlit.io/)
-[![LangChain](https://img.shields.io/badge/LangChain-0.1.x-121212?style=for-the-badge&logo=chainlink&logoColor=white)](https://www.langchain.com/)
-[![Groq](https://img.shields.io/badge/Inference-Groq_Llama_3.3-f55036?style=for-the-badge)](https://groq.com/)
-[![ChromaDB](https://img.shields.io/badge/Vector_DB-Chroma-3178C6?style=for-the-badge)](https://www.trychroma.com/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
-[![Live Demo](https://img.shields.io/badge/Live_Demo-Streamlit_Cloud-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white)](https://telvyn-hybrid-ai-1111.streamlit.app/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Next.js](https://img.shields.io/badge/Web-Next.js%2015-black)](apps/web)
+[![FastAPI](https://img.shields.io/badge/API-FastAPI-009688)](apps/api)
+[![Postgres](https://img.shields.io/badge/Data-Postgres%20%2B%20pgvector-4169E1)](infra/compose/docker-compose.yml)
 
-<br/>
-
-**Topics:** `LangChain` • `Groq` • `RAG` • `Hybrid Search` • `Agentic AI` • `Llama 3.3` • `Python` • `Streamlit`
-
-<br/>
-
-> **TELVYN** is a production-style Hybrid AI Advisor designed for senior technical teams. Built on a sophisticated **ReAct Agent** loop, Telvyn combines internal technical documentation (via Hybrid Vector + BM25 search) with real-time web intelligence and system diagnostic tools. He doesn't just answer questions—he researches, simulates, and learns directly from your chat interactions.
-
-<br/>
-
-![Hybrid Search](https://img.shields.io/badge/Retrieval-Hybrid_Vector_%2B_BM25-f3b44f?style=for-the-badge) ![Agentic](https://img.shields.io/badge/Logic-ReAct_Agent_Loop-5aa6ff?style=for-the-badge) ![Web Connect](https://img.shields.io/badge/Search-Realtime_Web_Intelligence-b189ff?style=for-the-badge) ![Persistence](https://img.shields.io/badge/Storage-Local_JSON_History-36cfc9?style=for-the-badge)
+**No mandatory paid services. No shared API key. No telemetry.**
 
 </div>
 
 ---
 
-## 📋 Table of Contents
+## What this is
 
-- [Overview](#-overview)
-- [Video Demonstration](#-video-demonstration)
-- [Key Features](#-key-features)
-- [Technical Architecture](#-technical-architecture)
-- [Tech Stack](#-tech-stack)
-- [Project Structure](#-project-structure)
-- [Installation](#-installation)
-- [Usage](#-usage)
-- [Tools Reference](#-tools-reference)
-- [Configuration](#-configuration)
-- [Security Notes](#-security-notes)
-- [License](#-license)
+Telvyn started as a Streamlit demo. This repository now contains its
+production replacement: a Next.js web app, a FastAPI service, and a free
+self-hosted stack (Postgres, Redis, SeaweedFS, SearXNG, optional Ollama and
+Neo4j). The original Streamlit app remains at the repository root as a
+reference and is **not** the production service.
 
----
+**Phase 1 is implemented and tested.** Retrieval, the autonomous agent, and
+Graph RAG are planned and are not present yet. The checklist is explicit about
+what is real: [`docs/platform/PROGRESS_CHECKLIST.md`](docs/platform/PROGRESS_CHECKLIST.md).
 
-## 🧠 Overview
+## What works now
 
-TELVYN addresses the gap between static RAG systems and live technical operations. While most bots are limited to the files they are given, Telvyn acts as an **Agentic Architect**. He evaluates every query to decide if he should:
-1.  **Search Internal Docs** for specific company specs or project codes.
-2.  **Surf the Web** for the latest CVE patches or technical releases.
-3.  **Execute System Tools** to check operational status or generate secure secrets.
-4.  **Learn Interactively** by documenting new facts provided by the user in real-time.
-
----
-
-## 🖼️ Application Preview
-
-<div align="center">
-
-### 1) Professional Architect Interface
-*Sleek, dark-mode dashboard with real-time streaming.*
-
-![Main Dashboard](docs/screenshots/01-main-dashboard.png)
-
-<br/>
-
-### 2) Admin Governance Sidebar
-*Secure management of knowledge, indexing, and session history.*
-
-![Admin Sidebar](docs/screenshots/02-admin-sidebar.png)
-
-<br/>
-
-### 3) Agent Reasoning & Web Search
-*Watch Telvyn think and browse the web for live technical data.*
-
-![Web Search](docs/screenshots/03-web-search.png)
-
-<br/>
-
-### 4) Interactive Learning
-*Documenting and remembering new technical facts in real-time.*
-
-![Interactive Training](docs/screenshots/04-interactive-training.png)
-
-</div>
-
----
-
-## 🖼️ Video Demonstration
-
-<div align="center">
-
-### Telvyn in Action: Hybrid Intelligence & Tool Use
-
-<div align="center">
-  <video src="https://raw.githubusercontent.com/crastatelvin/Telvyn-Hybrid-AI/master/demo.mp4" width="100%" controls alt="Telvyn Demo Video"></video>
-</div>
-
-*(If the video doesn't play above, [Click Here to View the Video](https://raw.githubusercontent.com/crastatelvin/Telvyn-Hybrid-AI/master/demo.mp4) directly)*
-
-</div>
-
----
-
-## ✨ Key Features
-
-| Feature | Description |
+| Area | Implemented |
 |---|---|
-| 🔍 **Hybrid Search Engine** | Combines Semantic Vector search (ChromaDB) with Keyword search (BM25) for 100% precision on project codes. |
-| 🌐 **Real-time Web Search** | Integrated DuckDuckGo tool for fetching live technical documentation and news. |
-| 🛠️ **System Toolbox** | Native tools for checking system status, simulating pings, and generating secure passwords. |
-| 🧠 **Interactive Training** | "Teach" Telvyn new facts via chat. He writes them to `.md` files and indexes them instantly. |
-| 🔐 **Correct Admin Login & Logout** | Persistent authentication state. Authorizing opens admin utilities (upload & sync), with a clean "Logout" button to return to User Mode. |
-| 📁 **Dynamic Named Workspaces** | Replaced raw session UUIDs with custom named workspaces (e.g. "Database Scaling"). Manage and create named sessions via sidebar. |
-| 📊 **Logical Sidebar Taxonomy** | Structured layout dividing controls into *Active Workspaces*, *Telemetry Metrics*, and *Admin Governance*. |
-| 🎨 **Ultra-Smooth Glassmorphic UI** | Premium dark-mode technical dashboard built with custom HSL gradients, Outfit & JetBrains Mono typography, and breathing reasoning indicators. |
+| **Accounts and tenancy** | Local Argon2id auth, opaque sessions stored as hashes, organizations, workspaces, owner/admin/member/viewer roles, organization-scoped authorization with cross-tenant denial tests |
+| **BYOK providers** | Ollama, OpenAI, Anthropic, Gemini, Groq, OpenRouter, Mistral, DeepSeek, xAI, Together, Fireworks, Perplexity, and custom OpenAI-compatible endpoints |
+| **Credential custody** | Real provider validation before save, AES-256-GCM envelope encryption, tenant/provider binding as associated data, masked hints only, no plaintext in API responses or logs |
+| **Chat** | Server-sent event streaming, cancellation, provider-reported usage, estimated tokens labelled as estimated, failed turns discarded instead of persisted, durable conversation history |
+| **Operations** | JSON request logs with request IDs and redaction, Prometheus metrics, health/readiness checks, audit events, Redis rate limiting with a bounded memory fallback |
+| **Web** | Login/register, workspace and conversation navigation, streaming markdown chat, provider key management, usage dashboard, admin audit log, responsive layout and keyboard focus states |
+| **Deployment** | Docker Compose stack, Caddy reverse proxy with SSE-safe routing, Alembic migrations, secret generation, backup/restore/health scripts, GitHub Actions CI |
 
----
+RAG, file uploads, the agent runtime, Graph RAG, and PostgreSQL RLS are Phase
+2–5 work. The infrastructure already provisions pgvector, SeaweedFS, and
+SearXNG so those phases do not require a stack rewrite.
 
-## 🏗️ Technical Architecture
-
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                        Streamlit Frontend                         │
-│                                                                   │
-│   Chat UI ◄───► Admin Sidebar ◄───► Persistence (JSON)            │
-│       │               │                                           │
-└───────┼───────────────┼───────────────────────────────────────────┘
-        │               │
-        ▼               ▼
-┌───────────────────────────────────────────────────────────────────┐
-│                    ReAct Agent Brain (Llama 3.3)                  │
-│                                                                   │
-│  1. Reason: What tools do I need?                                 │
-│  2. Act: Execute Tool (Search / Status / Memory)                  │
-│  3. Observe: Process Output                                       │
-│  4. Final Answer: Structured Technical Response                   │
-└───────┬───────────────┬───────────────────────┬───────────────────┘
-        │               │                       │
-        ▼               ▼                       ▼
-┌───────────────┐ ┌───────────────┐ ┌───────────────────────────────┐
-│   Hybrid RAG  │ │  Web Search   │ │      Technical Toolbox        │
-│  (Vector/BM25)│ │ (DuckDuckGo)  │ │ (Status/Ping/Password/Memory) │
-└───────────────┘ └───────────────┘ └───────────────────────────────┘
-```
-
----
-
-## 🛠️ Tech Stack
-
-| Layer | Technology |
-|---|---|
-| **Frontend/App** | Streamlit |
-| **Orchestration** | LangChain (LCEL + Agents) |
-| **Inference** | Groq (Llama 3.3 70B Versatile) |
-| **Vector DB** | ChromaDB |
-| **Embeddings** | HuggingFace (all-MiniLM-L6-v2) |
-| **Search Tools** | RankBM25 + DuckDuckGo Search |
-| **Language** | Python 3.11+ |
-
----
-
-## 📁 Project Structure
+## Architecture
 
 ```
-telvyn-hybrid-ai/
-│
-├── src/
-│   ├── llm_manager.py     # ReAct Agent logic + Tool definitions
-│   └── ingestor.py        # Hybrid indexing (Vector + BM25)
-│
-├── data/
-│   ├── chat_history.json  # Persistent conversation logs
-│   └── chroma_db/         # Vector storage
-│
-├── knowledge/             # Markdown repository (.md files)
-│   ├── internal/          # Company technical specs
-│   └── trained/           # Facts learned via Interactive Training
-│
-├── app.py                 # Streamlit UI & Orchestration
-├── requirements.txt       # Environment dependencies (pinned)
-└── .env                   # Configuration & API keys
+Browser
+  │
+  ▼
+Caddy :80/:443 ──► /api/* ──► FastAPI (uvicorn) ──► Postgres + pgvector
+  │                              │      │
+  └──► Next.js :3000             │      ├──► Redis (rate limits, Arq queue)
+                                 │      ├──► SeaweedFS S3 (future uploads)
+                                 │      ├──► SearXNG (future web tools)
+                                 │      └──► provider APIs / Ollama
+                                 │
+                                 └──► Arq worker (session cleanup)
 ```
 
----
+- **`apps/web`** — Next.js 15 App Router, TypeScript, Tailwind.
+- **`apps/api`** — FastAPI, SQLAlchemy 2 async, Pydantic v2, Alembic.
+- **`infra/compose`** — the free stack, Caddyfile, Postgres init, SearXNG config.
+- **`infra/scripts`** — secret generation, backup, restore, health checks.
+- **`docs/platform`** — implementation plan, free hosting guide, progress checklist.
 
-## 🚀 Installation
+## Quick start
 
-### 1) Clone the Repository
+Requirements: Docker Engine with Compose v2. No paid account is needed.
+
 ```bash
-git clone https://github.com/crastatelvin/Telvyn-Hybrid-AI.git
-cd Telvyn-Hybrid-AI
+cp .env.example .env
+python3 infra/scripts/generate_secrets.py
+make up
 ```
 
-### 2) Set Up Environment
-Create a `.env` file in the root directory:
+Open `http://localhost`, create the first account, and you are the owner of a
+new organization with a General workspace. There are no default credentials.
+
+Useful commands:
+
 ```bash
-GROQ_API_KEY=your_groq_api_key_here
-ADMIN_PASSWORD=your_secure_password
-KNOWLEDGE_DIR=./knowledge
-DB_DIR=./data/chroma_db
+make ps          # container status
+make logs        # api, worker, web logs
+make health      # health/readiness checks through Caddy
+make down        # stop the stack
+make backup      # Postgres + SeaweedFS archive in .backups/
 ```
 
-### 3) Install Dependencies
+### Use a local model (optional)
+
 ```bash
-pip install -r requirements.txt
+make up-local
+docker compose --env-file .env -f infra/compose/docker-compose.yml \
+  exec ollama ollama pull llama3.2:3b
 ```
 
-### 4) Launch Telvyn
+Ollama appears as a built-in provider in the chat header. A 3B model needs
+roughly 3–4 GB of RAM; on a smaller host, add a free-tier or paid BYOK key
+instead.
+
+### Local development without Docker
+
 ```bash
-streamlit run app.py
+make api-install
+cd apps/api && ../../.venv/bin/uvicorn app.main:app --reload
 ```
 
----
+In another terminal:
 
-## 💻 Usage
+```bash
+make web-install
+make web-dev
+```
 
-> **Live Application:** [telvyn-hybrid-ai-1111.streamlit.app](https://telvyn-hybrid-ai-1111.streamlit.app/)
+The web dev server rewrites `/api/*` to `http://localhost:8000`. Set
+`API_INTERNAL_URL` to change the target, or `NEXT_PUBLIC_API_BASE_URL` to call
+the API directly. A local Postgres/Redis is required for the API; the example
+environment points at the Compose hostnames, so adjust `DATABASE_URL` when
+running outside Docker.
 
-1.  **Authenticate:** Open the sidebar and enter your Admin password.
-2.  **Knowledge Sync:** Upload your technical `.md` files and click **"Sync Knowledge Base"**.
-3.  **Consult:** Ask Telvyn technical questions. Observe him reasoning and choosing the right tools.
-4.  **Train:** Tell Telvyn a new fact. He will document it. Sync again to make him "remember" it forever.
-5.  **Reset:** Use the **"New Chat"** button in the sidebar to start a fresh architect session.
-6.  **Tool usage:** Use Duck Duck Go search for online research and find the required insights.
-7.  **Memory:** Save data through the chat input and recall when required.
----
+## Configuration
 
-## 📡 Tools Reference
+Start from [`.env.example`](.env.example). The required secrets are generated:
 
-| Tool | Trigger Example |
-|---|---|
-| `search_internal_knowledge` | *"What is the VPC ID for Project Polaris?"* |
-| `duckduckgo_search` | *"What is the latest stable version of Python?"* |
-| `get_system_status` | *"Check the health of our Satellite Link."* |
-| `generate_secure_password` | *"Create a 24-char password for a new config."* |
-| `remember_fact` | *"Telvyn, remember that Dr. Elena is the new lead."* |
+- `TELVYN_SECRET_KEY` — session signing material, at least 32 characters.
+- `TELVYN_MASTER_KEY` — URL-safe base64 that decodes to 32 bytes; wraps BYOK
+  data keys.
+- `POSTGRES_PASSWORD`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `SEARXNG_SECRET`,
+  `NEO4J_PASSWORD`.
 
----
+Production changes:
 
-## 🔒 Security Notes
+```env
+TELVYN_ENV=production
+TELVYN_COOKIE_SECURE=true
+TELVYN_AUTO_CREATE_TABLES=false
+SITE_ADDRESS=telvyn.example.com
+```
 
-- **Admin Guard:** Management tools are isolated behind a password-protected layer.
-- **Credential Masking:** Telvyn is programmed to refuse sharing passwords or keys found in documents.
-- **Local RAG:** Your technical files are indexed locally, keeping company data within your controlled environment.
-- **Type-Safe Tools:** The technical toolbox uses defensive parsing to prevent input errors.
+Apply migrations with `alembic upgrade head` (the Compose `migrate` service does
+this automatically). Back up `TELVYN_MASTER_KEY` separately from the database:
+without it, stored provider credentials cannot be decrypted. Full deployment
+notes are in [`docs/platform/FREE_HOSTING.md`](docs/platform/FREE_HOSTING.md).
 
----
+## Security
+
+The security model and current limitations are documented in
+[`SECURITY.md`](SECURITY.md). In short:
+
+- Tenant isolation is enforced in the application layer today; PostgreSQL RLS
+  is planned as defense in depth.
+- Session tokens and CSRF tokens are never stored in plaintext.
+- Provider keys are encrypted at rest and never returned by the API.
+- Provider base URLs are validated against private/link-local destinations.
+- Audit events record actions, not secrets.
+
+Report vulnerabilities privately through GitHub security advisories. Do not
+open a public issue.
+
+## Tests and verification
+
+```bash
+make test-api      # 22 tests
+make lint-api      # Ruff
+make web-lint
+make web-typecheck
+make web-build
+make check         # all of the above
+```
+
+The API suite covers crypto round-trips and tamper detection, password hashing,
+registration/login/logout, weak-password and duplicate-email rejection, CSRF,
+cross-tenant denial, credential encryption at rest, provider validation, chat
+streaming and failure cleanup, usage aggregation, and health/audit endpoints.
+CI additionally runs an Alembic upgrade → downgrade → upgrade round-trip
+against PostgreSQL 16 with pgvector, then validates the Compose configuration.
+
+Not verified in this workspace: Docker is unavailable here, so the stack was
+not booted; live provider calls require user keys or a running Ollama; browser
+E2E has not been run. The checklist marks those items accordingly.
+
+## Legacy Streamlit app
+
+The root-level `app.py`, `src/`, `knowledge/`, and the legacy
+`docker-compose.yml` are the original demo. They use a shared JSON history file,
+a single admin password, and a server-side Groq key — not a multi-tenant
+security model. Keep them for reference or delete the deployment; do not run
+them as the production service. If the legacy app is still live, rotate its
+Groq key, clear `data/chat_history.json`, and shut it down after cutover.
+
+## Roadmap
+
+| Phase | Scope | State |
+|---|---|---|
+| 1 | Auth, tenancy, BYOK, streaming chat, usage, audit, web, deployment | Implemented |
+| 2 | Ingestion, pgvector hybrid retrieval, reranking, citations, document UI | Not started |
+| 3 | Guarded agent runtime, real tools, approvals, budgets, run inspector | Not started |
+| 4 | Graph RAG with Neo4j Community, entity resolution, graph explorer | Not started |
+| 5 | RLS, sandboxing, malware scanning, quotas, observability, load tests | Not started |
+| 6 | Legacy data migration, parallel run, cutover | Not started |
+
+The detailed design and acceptance criteria are in
+[`docs/platform/IMPLEMENTATION_PLAN.md`](docs/platform/IMPLEMENTATION_PLAN.md).
 
 ## License
 
-This project is licensed under the MIT License. See [LICENSE](./LICENSE).
+MIT. See [LICENSE](LICENSE).
 
 <div align="center">
-Built by Telvin Crasta · Enterprise-Grade Technical Advisor · 2026
-<br/>
-⭐ Star this repo if Telvyn helped you architect your next breakthrough.
+Built by Telvin Crasta · Self-hosted by default
 </div>

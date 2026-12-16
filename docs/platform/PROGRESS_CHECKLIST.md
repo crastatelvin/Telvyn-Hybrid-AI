@@ -1,0 +1,173 @@
+# Telvyn Production Platform — Progress Checklist
+
+Status legend: `[x]` done and verified, `[~]` implemented but needs external verification, `[ ]` not started.
+Last updated: 2026-12-16
+
+This checklist is the delivery contract. An item is only `[x]` when the code exists, runs, and has a test or a manual verification recorded in this repository.
+
+---
+
+## Phase 0 — Foundation
+
+- [x] Implementation plan (`docs/platform/IMPLEMENTATION_PLAN.md`)
+- [x] Free hosting guide (`docs/platform/FREE_HOSTING.md`)
+- [x] Monorepo layout (`apps/api`, `apps/web`, `infra`, `docs`)
+- [x] Environment template with generated-secret workflow (`.env.example`)
+- [x] Secret generation script (`infra/scripts/generate_secrets.py`)
+- [x] Docker Compose free stack (`infra/compose/docker-compose.yml`)
+- [x] Caddy reverse proxy config (`infra/compose/Caddyfile`)
+- [x] SearXNG config with JSON API enabled
+- [x] Makefile shortcuts
+- [x] `.gitignore` and `.dockerignore` hygiene
+- [x] CI workflow (`.github/workflows/ci.yml`)
+- [~] Compose validation (`docker compose config`) — Docker is not installed in this environment; validated YAML shape instead
+- [x] License, security policy, contributing notes
+
+## Phase 1 — Auth, tenancy, BYOK, chat
+
+### Backend
+
+- [x] Typed settings with fail-closed production checks
+- [x] Async SQLAlchemy models: users, sessions, orgs, memberships, workspaces, credentials, conversations, messages, usage, audit
+- [x] Argon2id password hashing
+- [x] Opaque session tokens stored as SHA-256 hashes
+- [x] HttpOnly session cookie + double-submit CSRF
+- [x] Registration creates user + org + default workspace
+- [x] Login, logout, current-user endpoint
+- [x] Login/register/chat rate limiting (Redis-backed when configured, memory fallback)
+- [x] Role model: owner/admin/member/viewer
+- [x] Org-scoped authorization on every resource query
+- [x] Workspace CRUD with role checks
+- [x] Conversation CRUD with auto-title support
+- [x] Message persistence and paginated conversation load
+- [x] Provider catalog (Ollama, OpenAI, Anthropic, Gemini, Groq, OpenRouter, Mistral, DeepSeek, xAI, Together, Fireworks, Perplexity, custom OpenAI-compatible)
+- [x] Provider adapters with real streaming: OpenAI-compatible, Anthropic, Gemini, Ollama
+- [x] AES-256-GCM envelope encryption for BYOK keys
+- [x] Key validation against the provider before save
+- [x] Masked key hints only in API responses
+- [x] SSE chat streaming with typed events and cancellation handling
+- [x] Usage events with provider-reported tokens where available, marked estimated otherwise
+- [x] Audit events for auth, workspace, provider, and conversation actions
+- [x] Health, readiness, and Prometheus metrics endpoints
+- [x] Structured request logging with request IDs and secret redaction
+- [x] Friendly API error envelope (no raw provider payloads/stack traces)
+
+### Web
+
+- [x] Next.js App Router + TypeScript + Tailwind
+- [x] Login/register experience
+- [x] Authenticated chat shell with workspace and conversation navigation
+- [x] Streaming chat rendering with markdown and code blocks
+- [x] Provider settings page: add, validate, delete BYOK keys
+- [x] Model/provider selector populated from configured credentials
+- [x] Error banner with retry action
+- [x] Admin audit log page
+- [x] Responsive sidebar, keyboard focus states, reduced motion
+- [x] Security headers and CSP
+- [~] Browser E2E (Playwright) — not run in this environment
+
+### Tests
+
+- [x] Crypto round-trip and tamper detection
+- [x] Password hashing
+- [x] Register/login/me/logout flow
+- [x] Duplicate email and weak password rejection
+- [x] CSRF enforcement
+- [x] Cross-tenant workspace access denial
+- [x] Provider key encryption-at-rest inspection
+- [x] Chat streaming with a fake provider
+- [x] Health endpoint
+- [x] Full suite executed on Python 3.14 in this workspace (26 passed)
+- [ ] PostgreSQL integration suite for the full API test set (the CI migration job currently verifies schema round-trips only)
+
+## Phase 2 — RAG v2
+
+- [ ] Upload API and SeaweedFS S3 storage
+- [ ] PDF/DOCX/MD/TXT/HTML/code parsers
+- [ ] SHA-256 dedupe and document versioning
+- [ ] Structure-aware chunking with heading paths
+- [ ] Local embeddings (`sentence-transformers`) and pgvector index
+- [ ] Postgres full-text search
+- [ ] Reciprocal Rank Fusion + local cross-encoder rerank
+- [ ] Citations in API and UI with source cards
+- [ ] Incremental reindex and deletion propagation
+- [ ] Document manager UI
+- [ ] Golden-set retrieval evaluation in CI
+- [ ] Secret/PII scanning before indexing
+
+## Phase 3 — Agent runtime
+
+- [ ] LangGraph state machine with Postgres checkpointer
+- [ ] Tool registry with permissions per role/workspace
+- [ ] Real tools: knowledge search, web search (SearXNG), SSRF-safe fetch, read-only SQL, code sandbox
+- [ ] Human approval gates for writes/spend
+- [ ] Run budgets (steps, tokens, cost, wall clock)
+- [ ] Background/scheduled runs via Arq
+- [ ] Run inspector UI with replay and tool I/O
+- [ ] Cancellation and crash-resume tests
+- [ ] Prompt-injection policy and untrusted-content delimiters
+
+## Phase 4 — Graph RAG
+
+- [ ] Ontology and schema validation
+- [ ] Structured extraction from repositories/manifests
+- [ ] LLM extraction with JSON schema and confidence
+- [ ] Entity resolution and merge review
+- [ ] Neo4j Community profile (AGE fallback)
+- [ ] Entity linking + neighborhood retrieval
+- [ ] Graph explorer UI with provenance
+- [ ] Graph evaluation subset proving lift over hybrid baseline
+
+## Phase 5 — Hardening and operations
+
+- [ ] Postgres RLS policies on all tenant tables
+- [ ] SSRF egress policy and DNS rebinding protection
+- [ ] Sandboxed code execution (gVisor/Firecracker/WASM)
+- [ ] Virus scanning for uploads (ClamAV)
+- [ ] Redis-backed distributed rate limits and quotas
+- [ ] OpenTelemetry traces, Grafana dashboards, alert rules
+- [ ] Backup/restore drill automation with encryption
+- [ ] Load tests with published p95 targets
+- [ ] Dependency and container vulnerability scans
+- [ ] Security review against OWASP ASVS
+- [ ] Retention policies and data export/delete
+- [ ] Incident runbook and on-call checklist
+
+## Phase 6 — Migration and launch
+
+- [ ] Legacy history export to NDJSON
+- [ ] Legacy trained facts imported as provenance-tagged documents
+- [ ] Parallel run and cutover plan
+- [ ] Rollback rehearsal
+- [ ] User onboarding and documentation
+- [ ] Legacy Streamlit app archived read-only
+
+---
+
+## Verified in this workspace
+
+| Check | Result |
+|---|---|
+| Python syntax/compile | passed (`compileall app tests migrations`) |
+| API test suite | passed (26 tests, Python 3.14.10, SQLite fixtures) |
+| API lint | passed (`ruff check app tests migrations`) |
+| Web lint | passed (`next lint`) |
+| Web typecheck | passed (`tsc --noEmit`) |
+| Web production build | passed (Next.js 15.5.31, 7 routes) |
+| Alembic round-trip (SQLite) | passed (upgrade → downgrade → upgrade) |
+| Compose YAML parse | passed (`yaml.safe_load`; Docker not available) |
+| Docker Compose config/boot | not run (Docker unavailable in this workspace) |
+| PostgreSQL migration round-trip | configured in CI; not run locally |
+| Live third-party providers | not run (requires user BYOK keys) |
+| Browser E2E (Playwright) | not run |
+
+Update this table after each verification run.
+
+---
+
+## Immediate user actions for the legacy deployment
+
+1. Rotate the invalid Groq API key in Streamlit secrets.
+2. Set a strong `ADMIN_PASSWORD` or remove the legacy deployment.
+3. Clear the shared `data/chat_history.json` because it contains test and visitor data.
+4. Do not point users at the legacy app once the new stack is live.
