@@ -169,6 +169,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | PostgreSQL migration round-trip | passed locally on a fresh database (upgrade → downgrade base → upgrade; 22 tables) and in CI; `telvyn_prov` was repaired with the fixed transaction (22 tables, revision `c1e7a4f9b2d6`), and the full suite with RLS enabled passes 148/0 |
 | Dependency and vulnerability scans | CI runs pip-audit (runtime dependencies only), `npm audit --omit=dev`, and Trivy fs. pypdf 6.21.4, cryptography 50.0.2, and a postcss 8.5.35 override clear the previously failing runtime advisories; local API suite, web lint/typecheck/build, and `npm audit` are green |
 | Live third-party providers | not run (requires user BYOK keys) |
+| Vercel web E2E | passed: `telvyn-web` deployed to `https://telvyn-web.vercel.app` (Next.js standalone, `API_INTERNAL_URL=https://telvyn-api.fly.dev`). `/login` 200, `/` 200, and `/api/v1/ready` via the Vercel→Fly proxy 200 (database ok, redis ok, 27 providers). `apps/web/.gitignore` added for `.env.local`/`.vercel` state |
 | Browser E2E (Playwright) | not run |
 
 Update this table after each verification run.
@@ -178,12 +179,13 @@ Update this table after each verification run.
 ## Fly deployment status (2026-12-18)
 
 - API `telvyn-api` is deployed and healthy on Fly: one 2 GB machine running uvicorn, the Arq worker, and embedded clamd under `docker/supervise.sh`, with Neon Postgres (owner migration URL + `telvyn_app` runtime URL), Upstash Redis, and Neon Object Storage. `/health` and `/ready` return 200; the clean/EICAR upload E2E passes, re-verified after credential rotation (clean `201`/`indexed` with exactly one new object; EICAR `422 malware_detected` with zero new objects).
-- Fixes landed in commits `34a7e85`, `63c3477`, `b953525`, and `28cb90a`: `clamav-daemon` package, worker Redis connect timeout/retries with worker-only restarts, S3 path-style config, and login system scope under RLS. The API machine is 2 GB to avoid clamd OOM.
-- Web `telvyn-web` is **not** deployed: the org is at the three-machine free-trial limit (API + the stopped machines of `nexus-research-crastatelvin` and `darexai-platform`). Those apps/machines were left untouched per the user's instruction. The web needs a payment method/limit increase or another approved slot.
-- Fly trial machines stop after 5 minutes without a credit card (`fly.io/trial`); attach a payment method to keep the API always-on. The full `fly-deploy.sh` also needs the fourth machine slot for the web.
+- Web `telvyn-web` is now deployed on **Vercel** at `https://telvyn-web.vercel.app` (outside Fly, so it consumes none of the 3-machine limit): `/login` 200, `/` 200, and `/api/v1/ready` via the Vercel→Fly proxy 200. The Fly app `telvyn-web` was never created, leaving the other live apps (`nexus-research-crastatelvin`, `darexai-platform`) untouched per the user's instruction.
+- Fixes landed in commits `34a7e85`, `63c3477`, `b953525`, `28cb90a`, `580da62`: `clamav-daemon` package, worker Redis connect timeout/retries with worker-only restarts, S3 path-style config, login system scope under RLS, and Vercel build-arg support / deployment docs.
+- Fly trial machines stop after 5 minutes without a credit card (`fly.io/trial`); attach a payment method to keep the API always-on.
 - Neon S3 credential rotated: the new secret is in Fly's `S3_SECRET_KEY` (access key remains the credential `token_id`, `nak_live_...`; the rotate response's `api_token` field is not the S3 access key). The API machine restarted and the clean/EICAR E2E passed with the rotated secret.
 - Exposed Fly API token revoked (`fly tokens revoke supplied`); temporary secret files (`fly_token`, `neon_owner_url`, `redis_url`, `neon_s3_creds.env`, `neon_runtime_url`) shredded, with a scan for other copies. No saved Fly login remains, so future Fly operations need re-auth or a new token.
-- Branch `feat/production-platform` is pushed; the web deploy is the remaining blocker, pending a payment method/limit increase (see the trial section).
+- Vercel signed in as `crastatelvin`; project `crastatelvins-projects/telvyn-web` linked, `API_INTERNAL_URL=https://telvyn-api.fly.dev` set as a production secret, branch `feat/production-platform` deployed.
+- Branch `feat/production-platform` is pushed.
 
 ## Immediate user actions for the legacy deployment
 
