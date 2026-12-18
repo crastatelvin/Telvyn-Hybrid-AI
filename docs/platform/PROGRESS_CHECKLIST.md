@@ -121,7 +121,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 
 ## Phase 5 — Hardening and operations
 
-- [ ] Postgres RLS policies on all tenant tables
+- [x] Postgres RLS policies on all tenant tables (per-transaction SET LOCAL; policies on every org_id table, orgs, and memberships; registration/maintenance use a separate system scope request input cannot select; the runtime role must be non-superuser and non-owner)
 - [x] Virus scanning for uploads (ClamAV via INSTREAM; fail-closed when enabled; required in production; optional `none` for dev)
 - [x] Redis-backed distributed rate limits (existing backend) and per-workspace quotas (document count + storage, enforced before storage)
 - [x] Retention policies and data export/delete (audit retention purge job; workspace zip export with documents + conversations; full workspace deletion with object cleanup)
@@ -158,6 +158,8 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Web typecheck | passed (`tsc --noEmit`) |
 | Web production build | passed (Next.js 15.5.31, 8 routes incl. premium landing `/` and `/documents`; lint + typecheck clean) |
 | Alembic round-trip (SQLite) | passed (upgrade → downgrade → upgrade, incl. RAG migration; `alembic check` clean) |
+| Alembic round-trip (Postgres) | passed (upgrade → downgrade base → upgrade with the RLS migration; 19 forced-RLS tables, 22 policies) |
+| PostgreSQL RLS | passed against local Postgres 18 with a non-superuser, non-owner app role: cross-tenant insert rejected, cross-tenant update/delete affect 0 rows, no-tenant reads return 0 rows, API cross-tenant reads 404, and registration works under the system scope. CI job `rls` runs this on every push; the SQLite suite skips it |
 | RAG live paths (SeaweedFS/Ollama/Postgres FTS) | implemented; not exercised here (no Docker/Postgres/Ollama in this workspace) |
 | Compose YAML parse | passed (`yaml.safe_load`; Docker not available) |
 | Docker Compose config/boot | not run (Docker unavailable in this workspace) |
