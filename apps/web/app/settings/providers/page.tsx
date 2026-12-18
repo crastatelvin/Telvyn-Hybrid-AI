@@ -1,8 +1,22 @@
 "use client";
 
+import { motion } from "framer-motion";
+import {
+  Cpu,
+  Fingerprint,
+  Globe,
+  KeyRound,
+  Loader2,
+  Lock,
+  RefreshCw,
+  ScrollText,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "@/lib/api";
+import { FadeUp } from "@/components/premium";
 import type {
   MeResponse,
   ProviderCatalogItem,
@@ -150,24 +164,38 @@ export default function ProvidersPage() {
     <div className="min-h-dvh">
       <AppNav me={me} />
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-        <div className="mb-8">
-          <h1 className="text-2xl font-semibold text-white">Providers and keys</h1>
-          <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-400">
+        <FadeUp className="mb-8">
+          <h1 className="text-2xl font-semibold tracking-tight text-white">
+            Providers <span className="text-gradient font-serif font-normal italic">and keys</span>
+          </h1>
+          <p className="mt-2 max-w-3xl text-sm leading-6 text-zinc-400">
             Bring your own provider keys. Each key is validated against the provider before it is
             saved, encrypted with AES-256-GCM, and returned only as a masked hint. The platform never
             sends your key to another tenant, a log, or the model context.
           </p>
-        </div>
+        </FadeUp>
 
         {error && (
-          <div role="alert" className="mb-5 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+          <motion.div
+            key={error}
+            role="alert"
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="mb-5 rounded-xl border border-red-400/30 bg-red-500/10 px-4 py-3 text-sm text-red-200"
+          >
             {error}
-          </div>
+          </motion.div>
         )}
         {notice && (
-          <div role="status" className="mb-5 rounded-lg border border-brand-500/40 bg-brand-500/10 px-4 py-3 text-sm text-brand-300">
+          <motion.div
+            key={notice}
+            role="status"
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="mb-5 rounded-xl border border-brand-400/30 bg-brand-400/10 px-4 py-3 text-sm text-brand-300"
+          >
             {notice}
-          </div>
+          </motion.div>
         )}
 
         <div className="grid gap-6 lg:grid-cols-[420px_1fr]">
@@ -204,8 +232,8 @@ export default function ProvidersPage() {
 
                 {selected?.requires_key !== false && provider !== "ollama" && (
                   <div>
-                    <label className="label" htmlFor="api-key">
-                      API key
+                    <label className="label flex items-center gap-1.5" htmlFor="api-key">
+                      <KeyRound size={14} className="text-brand-300" /> API key
                     </label>
                     <input
                       id="api-key"
@@ -223,8 +251,9 @@ export default function ProvidersPage() {
 
                 {provider !== "ollama" && (
                   <div>
-                    <label className="label" htmlFor="base-url">
-                      Base URL <span className="font-normal text-slate-500">(optional override)</span>
+                    <label className="label flex items-center gap-1.5" htmlFor="base-url">
+                      <Globe size={14} className="text-brand-300" /> Base URL{" "}
+                      <span className="font-normal text-zinc-500">(optional override)</span>
                     </label>
                     <input
                       id="base-url"
@@ -234,7 +263,15 @@ export default function ProvidersPage() {
                       placeholder="https://api.example.com/v1"
                       required={provider === "custom"}
                     />
-                    <p className="mt-1 text-xs text-slate-500">HTTPS is required in production. Private addresses are rejected.</p>
+                    <p className="mt-1 text-xs leading-5 text-zinc-500">
+                      {provider === "bedrock"
+                        ? "AWS region, e.g. us-east-1. Key format: ACCESS_KEY_ID:SECRET_ACCESS_KEY."
+                        : provider === "azure"
+                          ? "Resource endpoint, e.g. https://your-resource.openai.azure.com — the model name in chat is your deployment name."
+                          : provider === "voyage" || provider === "jina"
+                            ? "Embeddings/reranking provider — the default endpoint is fine unless you use a proxy."
+                            : "HTTPS is required in production. Private addresses are rejected."}
+                    </p>
                   </div>
                 )}
 
@@ -265,9 +302,22 @@ export default function ProvidersPage() {
                   </select>
                 </div>
 
-                <button type="submit" className="btn btn-primary w-full" disabled={saving || (selected?.requires_key !== false && provider !== "ollama" && !apiKey.trim())}>
-                  {saving ? "Validating and saving…" : "Validate and save"}
-                </button>
+                <motion.button
+                  type="submit"
+                  whileTap={{ scale: 0.98 }}
+                  className="btn btn-primary w-full py-2.5"
+                  disabled={saving || (selected?.requires_key !== false && provider !== "ollama" && !apiKey.trim())}
+                >
+                  {saving ? (
+                    <>
+                      <Loader2 size={16} className="animate-spin" /> Validating and saving…
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck size={16} /> Validate and save
+                    </>
+                  )}
+                </motion.button>
                 <p className="text-xs leading-5 text-slate-500">
                   Validation performs a real provider call. If the key or endpoint is wrong, nothing is stored.
                 </p>
@@ -286,19 +336,31 @@ export default function ProvidersPage() {
               </div>
             ) : (
               <ul className="space-y-3">
-                {credentials.map((credential) => {
+                {credentials.map((credential, index) => {
                   const catalogItem = catalog.find((item) => item.name === credential.provider);
                   const workspace = workspaces.find((item) => item.id === credential.workspace_id);
                   return (
-                    <li key={credential.id} className="surface p-4">
+                    <motion.li
+                      key={credential.id}
+                      initial={{ opacity: 0, y: 12 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.45, delay: index * 0.05, ease: [0.22, 1, 0.36, 1] }}
+                      className="surface p-4 transition-colors duration-300 hover:border-brand-400/30"
+                    >
                       <div className="flex flex-wrap items-start gap-3">
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <p className="font-medium text-slate-200">{catalogItem?.label ?? credential.provider}</p>
                             <span className="chip">{credential.label}</span>
                             <span className={`chip ${credential.status === "active" ? "text-brand-300" : "text-red-300"}`}>
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${credential.status === "active" ? "bg-brand-400 shadow-glow" : "bg-red-400"}`}
+                              />
                               {credential.status}
                             </span>
+                            {catalogItem?.kind === "embeddings" && (
+                              <span className="chip text-accent-300">embeddings · rerank</span>
+                            )}
                           </div>
                           <p className="mt-2 font-mono text-xs text-slate-500">{credential.key_hint}</p>
                           <p className="mt-1 text-xs text-slate-500">
@@ -315,6 +377,7 @@ export default function ProvidersPage() {
                             onClick={() => void validate(credential)}
                             disabled={busyId === credential.id}
                           >
+                            <RefreshCw size={13} className={busyId === credential.id ? "animate-spin" : ""} />
                             {busyId === credential.id ? "Checking…" : "Validate"}
                           </button>
                           {canWrite && (
@@ -323,24 +386,38 @@ export default function ProvidersPage() {
                               onClick={() => void remove(credential)}
                               disabled={busyId === credential.id}
                             >
-                              Delete
+                              <Trash2 size={13} /> Delete
                             </button>
                           )}
                         </div>
                       </div>
-                    </li>
+                    </motion.li>
                   );
                 })}
               </ul>
             )}
 
-            <div className="surface mt-6 p-5 text-sm leading-6 text-slate-400">
-              <h2 className="mb-2 font-semibold text-white">How key custody works</h2>
-              <ul className="list-disc space-y-1.5 pl-5">
-                <li>Each secret gets a random 256-bit data key and a unique AES-GCM nonce.</li>
-                <li>The data key is wrapped by the deployment master key; tenant and provider are authenticated as associated data.</li>
-                <li>Only the runtime request decrypts a key, in memory, and only for the selected provider.</li>
-                <li>Audit events record provider actions, never key material.</li>
+            <div className="surface mt-6 p-5 text-sm leading-6 text-zinc-400">
+              <h2 className="mb-4 flex items-center gap-2 font-semibold text-white">
+                <Lock size={16} className="text-brand-300" /> How key custody works
+              </h2>
+              <ul className="space-y-3">
+                {[
+                  { icon: KeyRound, text: "Each secret gets a random 256-bit data key and a unique AES-GCM nonce." },
+                  { icon: Fingerprint, text: "The data key is wrapped by the deployment master key; tenant and provider are authenticated as associated data." },
+                  { icon: Cpu, text: "Only the runtime request decrypts a key, in memory, and only for the selected provider." },
+                  { icon: ScrollText, text: "Audit events record provider actions, never key material." },
+                ].map((row) => {
+                  const Icon = row.icon;
+                  return (
+                    <li key={row.text} className="flex items-start gap-3">
+                      <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-brand-300">
+                        <Icon size={14} />
+                      </span>
+                      <span className="leading-6">{row.text}</span>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           </section>

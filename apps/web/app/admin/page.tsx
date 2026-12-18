@@ -2,9 +2,11 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { ChevronLeft, ChevronRight, ShieldCheck } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import type { AuditPage, MeResponse } from "@/lib/types";
 import { AppNav } from "@/components/AppNav";
+import { FadeUp, TypingDots } from "@/components/premium";
 
 const PAGE_SIZE = 50;
 
@@ -62,13 +64,23 @@ export default function AdminPage() {
     <div className="min-h-dvh">
       <AppNav me={me} />
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-        <div className="mb-8">
-          <h1 className="text-2xl font-semibold text-white">Audit log</h1>
-          <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-400">
+        <FadeUp className="mb-8">
+          <div className="flex items-center gap-3">
+            <span className="glass flex h-11 w-11 items-center justify-center rounded-2xl text-brand-300">
+              <ShieldCheck size={20} />
+            </span>
+            <div>
+              <h1 className="text-2xl font-semibold tracking-tight text-white">
+                Audit log <span className="text-gradient font-serif font-normal italic">trail</span>
+              </h1>
+              <p className="text-sm text-zinc-500">Every security-relevant action, accounted for.</p>
+            </div>
+          </div>
+          <p className="mt-4 max-w-3xl text-sm leading-6 text-zinc-400">
             Security-relevant actions in {me.orgs[0]?.name}: authentication, workspace and
             conversation changes, provider key lifecycle, and usage. Key material is never recorded.
           </p>
-        </div>
+        </FadeUp>
 
         {error && (
           <div role="alert" className="mb-5 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200">
@@ -80,7 +92,7 @@ export default function AdminPage() {
           <>
             <div className="surface overflow-x-auto">
               <table className="w-full min-w-[760px] text-left text-sm">
-                <thead className="border-b border-ink-700 text-xs uppercase tracking-wide text-slate-500">
+                <thead className="border-b border-white/[0.08] bg-white/[0.02] text-xs uppercase tracking-wide text-zinc-500">
                   <tr>
                     <th className="px-4 py-3 font-medium">Time</th>
                     <th className="px-4 py-3 font-medium">Action</th>
@@ -98,7 +110,7 @@ export default function AdminPage() {
                     </tr>
                   ) : (
                     page.items.map((entry) => (
-                      <tr key={entry.id} className="border-b border-ink-800/70 text-slate-300 last:border-0">
+                      <tr key={entry.id} className="border-b border-white/[0.05] text-zinc-300 transition-colors duration-200 last:border-0 hover:bg-white/[0.025]">
                         <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-500">
                           {new Date(entry.created_at).toLocaleString()}
                         </td>
@@ -128,21 +140,25 @@ export default function AdminPage() {
               </span>
               <div className="flex gap-2">
                 <button className="btn py-1.5 text-xs" onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))} disabled={offset === 0 || loading}>
-                  Previous
+                  <ChevronLeft size={14} /> Previous
                 </button>
                 <button
                   className="btn py-1.5 text-xs"
                   onClick={() => setOffset(offset + PAGE_SIZE)}
                   disabled={offset + PAGE_SIZE >= page.total || loading}
                 >
-                  Next
+                  Next <ChevronRight size={14} />
                 </button>
               </div>
             </div>
           </>
         )}
 
-        {loading && !page && <p className="text-sm text-slate-500">Loading events…</p>}
+        {loading && !page && (
+          <p className="flex items-center gap-2.5 text-sm text-zinc-500">
+            Loading events <TypingDots />
+          </p>
+        )}
       </main>
     </div>
   );

@@ -1,10 +1,13 @@
 "use client";
 
+import { motion } from "framer-motion";
+import { RefreshCw } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { MeResponse, UsageSummary } from "@/lib/types";
 import { AppNav } from "@/components/AppNav";
+import { AnimatedCounter, FadeUp, GlowCard, Stagger, StaggerItem } from "@/components/premium";
 
 function number(value: number) {
   return new Intl.NumberFormat().format(value);
@@ -54,9 +57,11 @@ export default function UsagePage() {
     <div className="min-h-dvh">
       <AppNav me={me} />
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-        <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+        <FadeUp className="mb-8 flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-semibold text-white">Usage</h1>
+            <h1 className="text-2xl font-semibold tracking-tight text-white">
+              Usage <span className="text-gradient font-serif font-normal italic">at a glance</span>
+            </h1>
             <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">
               Last 30 days for {me.orgs[0]?.name}. Token counts come from the provider when it reports
               them. Rows marked estimated use a character-based approximation and are labelled as such
@@ -64,9 +69,10 @@ export default function UsagePage() {
             </p>
           </div>
           <button className="btn" onClick={() => void load()} disabled={loading}>
+            <RefreshCw size={15} className={loading ? "animate-spin" : ""} />
             {loading ? "Refreshing…" : "Refresh"}
           </button>
-        </div>
+        </FadeUp>
 
         {error && (
           <div role="alert" className="mb-5 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200">
@@ -76,19 +82,24 @@ export default function UsagePage() {
 
         {summary && (
           <>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Stagger className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {[
-                { label: "Requests", value: number(summary.requests) },
-                { label: "Input tokens", value: number(summary.input_tokens) },
-                { label: "Output tokens", value: number(summary.output_tokens) },
-                { label: "Estimated responses", value: number(summary.estimated_requests) },
+                { label: "Requests", value: summary.requests },
+                { label: "Input tokens", value: summary.input_tokens },
+                { label: "Output tokens", value: summary.output_tokens },
+                { label: "Estimated responses", value: summary.estimated_requests },
               ].map((card) => (
-                <div key={card.label} className="surface p-5">
-                  <p className="text-xs uppercase tracking-wide text-slate-500">{card.label}</p>
-                  <p className="mt-2 text-2xl font-semibold text-white">{card.value}</p>
-                </div>
+                <StaggerItem key={card.label}>
+                  <GlowCard className="p-5">
+                    <p className="text-xs uppercase tracking-wide text-zinc-500">{card.label}</p>
+                    <AnimatedCounter
+                      to={card.value}
+                      className="mt-2 block text-2xl font-semibold tracking-tight text-white"
+                    />
+                  </GlowCard>
+                </StaggerItem>
               ))}
-            </div>
+            </Stagger>
 
             <div className="mt-6 grid gap-6 lg:grid-cols-[1.5fr_1fr]">
               <section className="surface p-5">
@@ -98,14 +109,17 @@ export default function UsagePage() {
                 ) : (
                   <>
                     <div className="flex h-48 items-end gap-1.5" role="img" aria-label="Token usage by day">
-                      {summary.by_day.map((day) => {
+                      {summary.by_day.map((day, index) => {
                         const total = day.input_tokens + day.output_tokens;
                         const height = Math.max(4, Math.round((total / maxDay) * 100));
                         return (
-                          <div key={day.day} className="group relative flex flex-1 flex-col items-center justify-end">
-                            <div
-                              className="w-full rounded-t bg-gradient-to-t from-brand-600/50 to-brand-400"
-                              style={{ height: `${height}%` }}
+                          <div key={day.day} className="group relative flex h-full flex-1 flex-col items-center justify-end">
+                            <motion.div
+                              initial={{ height: "0%" }}
+                              whileInView={{ height: `${height}%` }}
+                              viewport={{ once: true }}
+                              transition={{ duration: 0.8, delay: index * 0.04, ease: [0.22, 1, 0.36, 1] }}
+                              className="w-full rounded-t-md bg-gradient-to-t from-brand-600/40 via-brand-500/70 to-brand-300 shadow-[0_0_18px_rgba(61,214,207,0.25)] transition-all duration-300 group-hover:from-brand-500/60 group-hover:to-brand-200"
                               title={`${day.day}: ${number(total)} tokens`}
                             />
                           </div>
@@ -114,7 +128,7 @@ export default function UsagePage() {
                     </div>
                     <table className="mt-4 w-full text-left text-xs text-slate-400">
                       <thead>
-                        <tr className="border-b border-ink-700">
+                        <tr className="border-b border-white/[0.08]">
                           <th className="py-2 font-medium">Day</th>
                           <th className="py-2 text-right font-medium">Requests</th>
                           <th className="py-2 text-right font-medium">Input</th>
@@ -123,7 +137,7 @@ export default function UsagePage() {
                       </thead>
                       <tbody>
                         {summary.by_day.map((day) => (
-                          <tr key={day.day} className="border-b border-ink-800/70">
+                          <tr key={day.day} className="border-b border-white/[0.05] transition-colors hover:bg-white/[0.025]">
                             <td className="py-2">{day.day}</td>
                             <td className="py-2 text-right">{day.requests}</td>
                             <td className="py-2 text-right">{number(day.input_tokens)}</td>
@@ -150,17 +164,22 @@ export default function UsagePage() {
                             <span className="text-slate-300">{providerName}</span>
                             <span className="text-slate-500">{count}</span>
                           </div>
-                          <div className="h-1.5 overflow-hidden rounded-full bg-ink-800">
-                            <div
-                              className="h-full rounded-full bg-brand-500"
-                              style={{ width: `${Math.round((count / Math.max(1, summary.requests)) * 100)}%` }}
+                          <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.07]">
+                            <motion.div
+                              initial={{ width: "0%" }}
+                              whileInView={{
+                                width: `${Math.round((count / Math.max(1, summary.requests)) * 100)}%`,
+                              }}
+                              viewport={{ once: true }}
+                              transition={{ duration: 0.9, ease: [0.22, 1, 0.36, 1] }}
+                              className="h-full rounded-full bg-gradient-to-r from-brand-500 to-accent-400"
                             />
                           </div>
                         </li>
                       ))}
                   </ul>
                 )}
-                <p className="mt-6 border-t border-ink-700 pt-4 text-xs leading-5 text-slate-500">
+                <p className="mt-6 border-t border-white/[0.07] pt-4 text-xs leading-5 text-slate-500">
                   Provider pricing is not fetched automatically, so no cost figure is shown. Add a
                   pricing table before presenting spend.
                 </p>

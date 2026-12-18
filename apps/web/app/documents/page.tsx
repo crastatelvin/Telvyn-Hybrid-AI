@@ -1,11 +1,14 @@
 "use client";
 
+import { motion } from "framer-motion";
+import { FileText, Link2, Loader2, RefreshCw, Search, Trash2, Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { Citation, Document, MeResponse, Workspace } from "@/lib/types";
 import { AppNav } from "@/components/AppNav";
 import { CitationList } from "@/components/chat/MessageList";
+import { FadeUp, PulseDot, TypingDots } from "@/components/premium";
 
 const ACCEPTED_TYPES =
   ".pdf,.docx,.md,.markdown,.txt,.html,.htm,.csv,.json,.py,.js,.ts,.tsx,.java,.go,.rs,.sql,.yaml,.yml,.toml,.xml,.rst,.log,.sh,.css,.rb,.php,.c,.h,.cpp,.cs";
@@ -34,6 +37,7 @@ export default function DocumentsPage() {
   const [uploadTitle, setUploadTitle] = useState("");
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const [sourceUrl, setSourceUrl] = useState("");
   const [ingestingUrl, setIngestingUrl] = useState(false);
   const [query, setQuery] = useState("");
@@ -201,9 +205,11 @@ export default function DocumentsPage() {
     <div className="min-h-dvh">
       <AppNav me={me} />
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-        <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+        <FadeUp className="mb-8 flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-semibold text-white">Documents</h1>
+            <h1 className="text-2xl font-semibold tracking-tight text-white">
+              <span className="text-gradient font-serif font-normal italic">Documents</span>
+            </h1>
             <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">
               Upload files or pages to this workspace. Content is stored in object storage, scanned for
               credentials, split into chunks, embedded locally, and retrieved for cited answers in chat.
@@ -226,7 +232,7 @@ export default function DocumentsPage() {
               ))}
             </select>
           </label>
-        </div>
+        </FadeUp>
 
         {error && (
           <div role="alert" className="mb-6 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">
@@ -253,17 +259,54 @@ export default function DocumentsPage() {
                 maxLength={300}
               />
               <label className="label" htmlFor="doc-file">File</label>
+              <label
+                htmlFor="doc-file"
+                onDragOver={(event) => {
+                  event.preventDefault();
+                  setDragOver(true);
+                }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  setDragOver(false);
+                  setUploadFile(event.dataTransfer.files?.[0] ?? null);
+                }}
+                className={`mb-4 flex cursor-pointer flex-col items-center gap-2 rounded-xl border border-dashed px-4 py-6 text-center transition-all duration-300 ${
+                  dragOver
+                    ? "border-brand-400/70 bg-brand-400/10 shadow-glow"
+                    : "border-white/15 bg-white/[0.02] hover:border-white/30 hover:bg-white/[0.04]"
+                }`}
+              >
+                <Upload size={20} className="text-brand-300" />
+                <span className="text-sm font-medium text-zinc-200">
+                  {uploadFile ? uploadFile.name : "Drag a file here, or click to browse"}
+                </span>
+                <span className="text-xs text-zinc-500">PDF, DOCX, HTML, Markdown, text, and code</span>
+              </label>
               <input
                 id="doc-file"
                 ref={fileInputRef}
                 type="file"
                 accept={ACCEPTED_TYPES}
-                className="mb-4 w-full text-sm text-slate-400 file:mr-3 file:rounded-lg file:border file:border-ink-600 file:bg-ink-800 file:px-3 file:py-2 file:text-sm file:text-slate-100"
+                className="sr-only"
                 onChange={(event) => setUploadFile(event.target.files?.[0] ?? null)}
               />
-              <button type="submit" className="btn btn-primary" disabled={uploading || !uploadFile || !workspaceId}>
-                {uploading ? "Indexing…" : "Upload & index"}
-              </button>
+              <motion.button
+                type="submit"
+                whileTap={{ scale: 0.97 }}
+                className="btn btn-primary"
+                disabled={uploading || !uploadFile || !workspaceId}
+              >
+                {uploading ? (
+                  <>
+                    <Loader2 size={15} className="animate-spin" /> Indexing…
+                  </>
+                ) : (
+                  <>
+                    <Upload size={15} /> Upload & index
+                  </>
+                )}
+              </motion.button>
               <p className="mt-3 text-xs text-slate-500">PDF, DOCX, HTML, Markdown, text, and code files up to the server limit.</p>
             </form>
 
@@ -280,9 +323,22 @@ export default function DocumentsPage() {
                 placeholder="https://example.com/runbook"
                 maxLength={2000}
               />
-              <button type="submit" className="btn btn-primary" disabled={ingestingUrl || !sourceUrl.trim() || !workspaceId}>
-                {ingestingUrl ? "Fetching…" : "Fetch & index"}
-              </button>
+              <motion.button
+                type="submit"
+                whileTap={{ scale: 0.97 }}
+                className="btn btn-primary"
+                disabled={ingestingUrl || !sourceUrl.trim() || !workspaceId}
+              >
+                {ingestingUrl ? (
+                  <>
+                    <Loader2 size={15} className="animate-spin" /> Fetching…
+                  </>
+                ) : (
+                  <>
+                    <Link2 size={15} /> Fetch & index
+                  </>
+                )}
+              </motion.button>
               <p className="mt-3 text-xs text-slate-500">
                 Private and metadata addresses are rejected. Credentials found in fetched content are redacted before indexing.
               </p>
@@ -301,9 +357,15 @@ export default function DocumentsPage() {
               aria-label="Search query"
               maxLength={2000}
             />
-            <button type="submit" className="btn" disabled={searching || !query.trim() || !workspaceId}>
+            <motion.button
+              type="submit"
+              whileTap={{ scale: 0.97 }}
+              className="btn"
+              disabled={searching || !query.trim() || !workspaceId}
+            >
+              {searching ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
               {searching ? "Searching…" : "Search"}
-            </button>
+            </motion.button>
           </form>
           {results !== null && (
             <div className="mt-4">
@@ -319,19 +381,33 @@ export default function DocumentsPage() {
         <section>
           <h2 className="mb-3 text-sm font-semibold text-white">Indexed documents</h2>
           {loading ? (
-            <p className="text-sm text-slate-500">Loading…</p>
+            <p className="flex items-center gap-2.5 text-sm text-zinc-500">
+              Loading documents <TypingDots />
+            </p>
           ) : documents.length === 0 ? (
             <p className="surface p-5 text-sm text-slate-400">
               No documents yet. {canWrite ? "Upload a file or ingest a URL above to get started." : "Ask a member to add documents."}
             </p>
           ) : (
             <div className="space-y-3">
-              {documents.map((document) => (
-                <article key={document.id} className="surface flex flex-wrap items-start gap-3 p-4">
+              {documents.map((document, index) => (
+                <motion.article
+                  key={document.id}
+                  initial={{ opacity: 0, y: 14 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.45, delay: index * 0.05, ease: [0.22, 1, 0.36, 1] }}
+                  className="surface flex flex-wrap items-start gap-3 p-4 transition-colors duration-300 hover:border-brand-400/30"
+                >
+                  <span className="glass flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-brand-300">
+                    {document.source_type === "url" ? <Link2 size={17} /> : <FileText size={17} />}
+                  </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="truncate font-medium text-slate-100">{document.title}</h3>
-                      <span className={`chip border bg-transparent ${statusClass(document.status)}`}>{document.status}</span>
+                      <h3 className="truncate font-medium text-zinc-100">{document.title}</h3>
+                      <span className={`chip border bg-transparent ${statusClass(document.status)}`}>
+                        {document.status === "processing" && <PulseDot className="bg-amber-300" />}
+                        {document.status}
+                      </span>
                       <span className="text-xs text-slate-500">
                         {document.source_type === "url" ? "URL" : "File"} · v{document.current_version} ·{" "}
                         {document.chunk_count} chunk(s) · {document.version_count} version(s)
@@ -360,6 +436,7 @@ export default function DocumentsPage() {
                         onClick={() => void handleReindex(document)}
                         disabled={actionId === document.id}
                       >
+                        <RefreshCw size={13} className={actionId === document.id ? "animate-spin" : ""} />
                         Reindex
                       </button>
                       <button
@@ -368,11 +445,11 @@ export default function DocumentsPage() {
                         onClick={() => void handleDelete(document)}
                         disabled={actionId === document.id}
                       >
-                        Delete
+                        <Trash2 size={13} /> Delete
                       </button>
                     </div>
                   )}
-                </article>
+                </motion.article>
               ))}
             </div>
           )}
