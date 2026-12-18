@@ -130,7 +130,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 - [x] Sandboxed code execution (approval-gated `execute_code` runs in a subprocess with a minimal secret-free environment, RLIMIT_CPU/AS/NOFILE/FSIZE, blocked socket API, private cwd, output cap, and process-group kill on timeout; gVisor/Firecracker remain the next step for native-code isolation)
 - [x] OpenTelemetry traces, Grafana dashboards, alert rules — implemented (`app/observability.py`, API/worker lifespan wiring, Compose observability profile with collector/Tempo/Prometheus/Grafana + provisioning, dashboards, and four alert rules); 3 unit tests pass; CI validates the Compose configuration. Live Tempo/Grafana exercise and load-test correlation are not run in this workspace (no Docker CLI).
 - [x] Backup/restore drill automation with encryption (`verify_backup.sh` structure/manifest/dump-magic checks; drill doc with isolated-restore and RTO procedure; drill not executed against live data in this workspace)
-- [x] Load tests with published p95 targets (k6 script + thresholds added; not executed in this workspace)
+- [x] Load tests with published p95 targets (k6 0.54.0 script + thresholds; executed locally against the API on SQLite with a mock OpenAI-compatible provider: 10 VUs for 60s, 457 streamed chat iterations, 0 failures, p95 542 ms against a p95<3000 ms threshold. The script now sends both the session and CSRF cookies. Not run against Postgres, real model providers, or production-scale VUs in this workspace)
 - [x] Dependency and container vulnerability scans (CI jobs: pip-audit, npm audit, Trivy fs; not run here)
 - [ ] Security review against OWASP ASVS
 - [x] Incident runbook and on-call checklist

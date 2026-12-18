@@ -3,6 +3,13 @@ import { check, sleep } from "k6";
 
 const baseURL = __ENV.API_BASE_URL || "http://localhost:8000";
 const sessionCookie = __ENV.TELVYN_SESSION_COOKIE || "";
+const csrfCookie = __ENV.TELVYN_CSRF_COOKIE || "";
+const cookieHeader =
+  __ENV.TELVYN_COOKIE ||
+  (sessionCookie
+    ? `telvyn_session=${sessionCookie}` +
+      (csrfCookie ? `; telvyn_csrf=${csrfCookie}` : "")
+    : "");
 const csrfToken = __ENV.TELVYN_CSRF_TOKEN || "";
 const conversationId = __ENV.TELVYN_CONVERSATION_ID || "";
 const provider = __ENV.TELVYN_PROVIDER || "ollama";
@@ -24,8 +31,10 @@ export const options = {
 };
 
 export default function () {
-  if (!sessionCookie || !csrfToken || !conversationId) {
-    console.error("Set TELVYN_SESSION_COOKIE, TELVYN_CSRF_TOKEN, and TELVYN_CONVERSATION_ID.");
+  if (!cookieHeader || !csrfToken || !conversationId) {
+    console.error(
+      "Set TELVYN_COOKIE (or TELVYN_SESSION_COOKIE plus TELVYN_CSRF_COOKIE), TELVYN_CSRF_TOKEN, and TELVYN_CONVERSATION_ID.",
+    );
     return;
   }
 
@@ -43,7 +52,7 @@ export default function () {
       headers: {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
-        Cookie: `telvyn_session=${sessionCookie}`,
+        Cookie: cookieHeader,
         "X-CSRF-Token": csrfToken,
       },
       timeout: "120s",
