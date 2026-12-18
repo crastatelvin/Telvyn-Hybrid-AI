@@ -1,4 +1,4 @@
-import type { AuditPage, ChatMessage, ConversationDetail, ConversationSummary, MeResponse, ProviderCatalogItem, ProviderCredential, ProviderOption, ProviderValidation, UsageSummary, Workspace } from "./types";
+import type { AuditPage, ChatMessage, Citation, ConversationDetail, ConversationSummary, Document, MeResponse, ProviderCatalogItem, ProviderCredential, ProviderOption, ProviderValidation, UsageSummary, Workspace } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
 
@@ -72,14 +72,14 @@ export async function apiFetch<T>(path: string, options: FetchOptions = {}): Pro
 }
 
 export type StreamEvent =
-  | { type: "meta"; provider: string; model: string; conversation_id: string; title: string; request_id: string }
+  | { type: "meta"; provider: string; model: string; conversation_id: string; title: string; citations: Citation[]; request_id: string }
   | { type: "delta"; text: string }
   | { type: "done"; message: ChatMessage; usage: { input_tokens: number | null; output_tokens: number | null; estimated: boolean; latency_ms: number }; request_id: string }
   | { type: "error"; code: string; message: string; retryable: boolean; request_id: string };
 
 export async function streamChat(
   conversationId: string,
-  body: { content: string; provider?: string | null; model?: string | null },
+  body: { content: string; provider?: string | null; model?: string | null; use_knowledge?: boolean },
   onEvent: (event: StreamEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -93,7 +93,12 @@ export async function streamChat(
       ...(csrf ? { "X-CSRF-Token": csrf } : {}),
       Accept: "text/event-stream",
     },
-    body: JSON.stringify({ ...body, provider: body.provider || null, model: body.model || null }),
+    body: JSON.stringify({
+      ...body,
+      provider: body.provider || null,
+      model: body.model || null,
+      use_knowledge: body.use_knowledge ?? true,
+    }),
   });
 
   if (!response.ok) {
@@ -189,4 +194,28 @@ export const api = {
   deleteCredential: (id: string) => apiFetch<void>(`/providers/${id}`, { method: "DELETE" }),
   usage: (days = 30) => apiFetch<UsageSummary>(`/usage/summary?days=${days}`),
   audit: (limit = 50, offset = 0) => apiFetch<AuditPage>(`/audit?limit=${limit}&offset=${offset}`),
+  documents: (workspaceId: string) => apiFetch<Document[]>(`/workspaces/${workspaceId}/documents`),
+  uploadDocument: async (workspaceId: string, file: File, title?: string): Promise<Document> => {
+    const form = new FormData();
+    form.append("file", file);
+    if (title?.trim()) form.append("title", title.trim());
+    const csrf = readCookie("telvyn_csrf");
+    const response = await fetch(`${API_BASE}/api/v1/workspaces/${workspaceId}/documents`, {
+      method: "POST",
+      credentials: "include",
+      headers: csrf ? { "X-CSRF-Token": csrf } : undefined,
+      body: form,
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw errorFromPayload(response.status, payload);
+    return payload as Document;
+  },
+  ingestUrl: (workspaceId: string, url: string, title?: string) =>
+    apiFetch<Document>(`/workspaces/${workspaceId}/documents/url`, { body: { url, title: title ?? null } }),
+  reindexDocument: (documentId: string) => apiFetch<Document>(`/documents/${documentId}/reindex`, { method: "POST" }),
+  deleteDocument: (documentId: string) => apiFetch<void>(`/documents/${documentId}`, { method: "DELETE" }),
+  searchDocuments: (workspaceId: string, query: string, limit = 6) =>
+    apiFetch<{ query: string; results: Citation[] }>(`/workspaces/${workspaceId}/search`, {
+      body: { query, limit },
+    }),
 };

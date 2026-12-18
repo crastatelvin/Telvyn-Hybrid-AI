@@ -9,6 +9,7 @@ import { Logo } from "./Logo";
 
 const links = [
   { href: "/chat", label: "Chat" },
+  { href: "/documents", label: "Documents" },
   { href: "/settings/providers", label: "Providers" },
   { href: "/usage", label: "Usage" },
 ];

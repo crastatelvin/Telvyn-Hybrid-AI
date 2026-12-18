@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { ChatMessage } from "@/lib/types";
+import type { ChatMessage, Citation } from "@/lib/types";
 import { Markdown } from "@/components/Markdown";
 
 function CopyButton({ text }: { text: string }) {
@@ -38,6 +38,43 @@ function usageLabel(message: ChatMessage): string | null {
     );
   }
   return parts.length ? parts.join(" · ") : null;
+}
+
+export function CitationList({ citations }: { citations: Citation[] }) {
+  if (!citations.length) return null;
+  return (
+    <div className="mt-3 space-y-2">
+      <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">Sources</p>
+      <ol className="space-y-2">
+        {citations.map((citation, index) => (
+          <li
+            key={citation.chunk_id}
+            className="rounded-lg border border-ink-700 bg-ink-900/60 p-3 text-xs leading-5 text-slate-400"
+          >
+            <p className="font-medium text-slate-200">
+              <span className="mr-1.5 text-brand-300">[{index + 1}]</span>
+              {citation.document_title}
+              {citation.heading_path.length > 0 && (
+                <span className="font-normal text-slate-500"> — {citation.heading_path.join(" › ")}</span>
+              )}
+              {citation.page != null && <span className="font-normal text-slate-500"> · page {citation.page}</span>}
+            </p>
+            <p className="mt-1 line-clamp-3">{citation.snippet}</p>
+            {citation.source_uri && (
+              <a
+                href={citation.source_uri}
+                target="_blank"
+                rel="noreferrer"
+                className="link mt-1 inline-block break-all"
+              >
+                {citation.source_uri}
+              </a>
+            )}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
 }
 
 function Timestamp({ value }: { value: string }) {
@@ -136,9 +173,7 @@ export function MessageList({
                     <p className="mt-2 text-[11px] text-slate-600">{usageLabel(message)}</p>
                   )}
                   {message.citations && message.citations.length > 0 && (
-                    <div className="mt-3 rounded-lg border border-ink-700 bg-ink-900/60 p-3 text-xs text-slate-400">
-                      {message.citations.length} source(s) attached
-                    </div>
+                    <CitationList citations={message.citations} />
                   )}
                 </div>
               )}

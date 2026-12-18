@@ -36,13 +36,66 @@ export type ConversationSummary = {
   updated_at: string;
 };
 
+export type Citation = {
+  chunk_id: string;
+  document_id: string;
+  document_title: string;
+  heading_path: string[];
+  page: number | null;
+  section: string | null;
+  snippet: string;
+  score: number;
+  source_uri: string | null;
+  vector_rank: number | null;
+  fts_rank: number | null;
+};
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
-  citations: unknown[] | null;
+  citations: Citation[] | null;
   usage: Record<string, unknown> | null;
   created_at: string;
+};
+
+export type DocumentVersion = {
+  id: string;
+  document_id: string;
+  version: number;
+  sha256: string;
+  content_type: string | null;
+  size_bytes: number;
+  parser: string | null;
+  embedding_model: string | null;
+  chunk_count: number;
+  status: string;
+  error: string | null;
+  created_at: string;
+  indexed_at: string | null;
+};
+
+export type Document = {
+  id: string;
+  org_id: string;
+  workspace_id: string;
+  title: string;
+  source_type: string;
+  uri: string | null;
+  sha256: string;
+  status: string;
+  current_version: number;
+  chunk_count: number;
+  version_count: number;
+  error: string | null;
+  scan_findings: Record<string, number>;
+  deduplicated: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type DocumentDetail = Document & {
+  versions: DocumentVersion[];
 };
 
 export type ConversationDetail = ConversationSummary & {

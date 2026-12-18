@@ -27,6 +27,7 @@ export default function ChatPage() {
   const [providers, setProviders] = useState<ProviderOption[]>([]);
   const [provider, setProvider] = useState("");
   const [model, setModel] = useState("");
+  const [useKnowledge, setUseKnowledge] = useState(true);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -189,7 +190,7 @@ export default function ChatPage() {
       let assistantText = "";
       await streamChat(
         conversationId,
-        { content, provider, model },
+        { content, provider, model, use_knowledge: useKnowledge },
         (event) => {
           if (event.type === "meta") {
             setConversationTitle(event.title);
@@ -198,6 +199,13 @@ export default function ChatPage() {
                 conversation.id === conversationId ? { ...conversation, title: event.title } : conversation,
               ),
             );
+            if (event.citations?.length) {
+              setMessages((previous) =>
+                previous.map((message) =>
+                  message.id === localAssistantId ? { ...message, citations: event.citations } : message,
+                ),
+              );
+            }
           } else if (event.type === "delta") {
             assistantText += event.text;
             setMessages((previous) =>
@@ -424,6 +432,16 @@ export default function ChatPage() {
                 .find((option) => option.provider === provider)
                 ?.models.map((name) => <option key={name} value={name} />)}
             </datalist>
+            <label className="hidden items-center gap-1.5 text-xs text-slate-400 sm:flex" title="Retrieve matching passages from this workspace's documents and cite them">
+              <input
+                type="checkbox"
+                className="h-3.5 w-3.5 accent-teal-400"
+                checked={useKnowledge}
+                onChange={(event) => setUseKnowledge(event.target.checked)}
+                disabled={sending}
+              />
+              Knowledge
+            </label>
             <button className="btn hidden py-1.5 text-xs sm:inline-flex" onClick={startNewConversation} disabled={sending}>
               New chat
             </button>
