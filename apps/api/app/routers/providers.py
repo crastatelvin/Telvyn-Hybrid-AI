@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Annotated
 
@@ -146,6 +147,11 @@ async def create_credential(
     base_url: str | None = None
     if spec.name == "ollama":
         base_url = None
+    elif spec.name == "bedrock":
+        region = (payload.base_url or "").strip() or settings.bedrock_region
+        if not re.fullmatch(r"[a-z]{2}-[a-z]+-\d+", region):
+            raise AppError(400, "invalid_region", "Enter an AWS region such as us-east-1 or eu-west-1.")
+        base_url = region
     else:
         effective_base = (payload.base_url or spec.default_base_url).strip().rstrip("/")
         if not effective_base:
@@ -158,7 +164,10 @@ async def create_credential(
         base_url = effective_base
 
     api_key = (payload.api_key or "").strip() or None
-    adapter = build_provider(spec.name, api_key, base_url, settings)
+    try:
+        adapter = build_provider(spec.name, api_key, base_url, settings)
+    except AppError as exc:
+        raise AppError(400, "provider_validation_failed", exc.message) from exc
     try:
         await adapter.validate_key()
     except AppError as exc:

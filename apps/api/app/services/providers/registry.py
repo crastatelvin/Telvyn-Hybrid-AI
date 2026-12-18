@@ -7,6 +7,7 @@ from app.errors import AppError
 from app.services.providers.anthropic import AnthropicProvider
 from app.services.providers.azure import AzureOpenAIProvider
 from app.services.providers.base import ChatProvider, ProviderSpec
+from app.services.providers.bedrock import BedrockProvider
 from app.services.providers.cohere import CohereProvider
 from app.services.providers.gemini import GeminiProvider
 from app.services.providers.ollama import OllamaProvider
@@ -202,6 +203,22 @@ SPECS: tuple[ProviderSpec, ...] = (
         default_model="",
     ),
     ProviderSpec(
+        name="bedrock",
+        label="AWS Bedrock",
+        kind="bedrock",
+        default_base_url="us-east-1",
+        docs_url="https://console.aws.amazon.com/bedrock/home",
+        models=(
+            "anthropic.claude-3-5-haiku-20241022-v1:0",
+            "anthropic.claude-3-5-sonnet-20241022-v2:0",
+            "amazon.titan-text-express-v1",
+            "meta.llama3-1-8b-instruct-v1:0",
+            "mistral.mistral-7b-instruct-v0:2",
+            "cohere.command-text-v14",
+        ),
+        default_model="anthropic.claude-3-5-haiku-20241022-v1:0",
+    ),
+    ProviderSpec(
         name="cohere",
         label="Cohere",
         kind="cohere",
@@ -293,6 +310,12 @@ def build_provider(
         )
     if spec.name == "cohere":
         return CohereProvider(api_key, resolved_base, settings.provider_timeout_seconds)
+    if spec.name == "bedrock":
+        return BedrockProvider(
+            api_key,
+            base_url or resolved_base or settings.bedrock_region,
+            settings.provider_timeout_seconds,
+        )
     return OpenAICompatibleProvider(
         api_key,
         resolved_base,
