@@ -151,7 +151,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Check | Result |
 |---|---|
 | Python syntax/compile | passed (`compileall app tests migrations`) |
-| API test suite | passed (147 passed, 1 skipped, Python 3.14.10, SQLite fixtures; incl. RAG, provider-gateway, BYOK embedding/rerank, agent runtime, sandbox, hardening, runtime-role provisioning guardrails, and observability suites; pypdf 6.21.4 and cryptography 50.0.2). Neo4j driver aligned to the pinned 5.26.0 and the full suite re-run green |
+| API test suite | passed (148 passed, 0 skipped with `TELVYN_TEST_POSTGRES_URL` against the repaired local `telvyn_prov`: 22 tables, revision `c1e7a4f9b2d6`; 147 passed, 1 skipped on SQLite-only runs; Python 3.14.10, incl. RAG, provider-gateway, BYOK embedding/rerank, agent runtime, sandbox, hardening, runtime-role provisioning guardrails, and observability suites; pypdf 6.21.4 and cryptography 50.0.2). Neo4j driver aligned to the pinned 5.26.0 and the full suite re-run green |
 | Hardening tests | passed (15 tests: ClamAV clean/detection/unavailable, document+storage quotas, dedupe bypass, export contents, workspace deletion + object cleanup, retention purge, DNS-pinned egress incl. per-hop redirect revalidation, and code-sandbox isolation) |
 | Backup verifier | tested (synthetic valid archive passes; invalid dump magic rejected with exit 1); no live Postgres/age in this workspace, so the full restore drill remains outstanding |
 | API lint | passed (`ruff check app tests migrations`) |
@@ -160,11 +160,11 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Web production build | passed (Next.js 15.5.31, 8 routes incl. premium landing `/` and `/documents`; lint + typecheck clean) |
 | Alembic round-trip (SQLite) | passed (upgrade → downgrade → upgrade, incl. RAG migration; `alembic check` clean) |
 | Alembic round-trip (Postgres) | passed (upgrade → downgrade base → upgrade with the RLS migration; 19 forced-RLS tables, 22 policies); re-verified after the transaction fix on a fresh database (22 tables persist) |
-| PostgreSQL RLS | passed against local Postgres 18 with a non-superuser, non-owner app role: cross-tenant insert rejected, cross-tenant update/delete affect 0 rows, no-tenant reads return 0 rows, API cross-tenant reads 404, and registration works under the system scope. The split sequence was reproduced locally (role created without grants → owner migration via `MIGRATION_DATABASE_URL` → provisioning → RLS pass) and the CI `rls` job runs it; the SQLite suite skips it |
+| PostgreSQL RLS | passed against local Postgres 18 with a non-superuser, non-owner app role: cross-tenant insert rejected, cross-tenant update/delete affect 0 rows, no-tenant reads return 0 rows, API cross-tenant reads 404, and registration works under the system scope. The split sequence was reproduced locally on a repaired `telvyn_prov` (role created without grants → owner migration via `MIGRATION_DATABASE_URL` → provisioning → RLS pass; 22 tables) and the CI `rls` job runs it; the SQLite suite skips it |
 | RAG live paths (SeaweedFS/Ollama/Postgres FTS) | implemented; not exercised here (no Docker/Postgres/Ollama in this workspace) |
 | Compose YAML parse | passed (`yaml.safe_load`; Docker not available) |
 | Docker Compose config/boot | not run (Docker unavailable in this workspace) |
-| PostgreSQL migration round-trip | passed locally on a fresh database (upgrade → downgrade base → upgrade; 22 tables) and runs in CI; the split-role sequence (role without grants → owner migration → provisioning → RLS) is reproduced in the `rls` job |
+| PostgreSQL migration round-trip | passed locally on a fresh database (upgrade → downgrade base → upgrade; 22 tables) and in CI; `telvyn_prov` was repaired with the fixed transaction (22 tables, revision `c1e7a4f9b2d6`), and the full suite with RLS enabled passes 148/0 |
 | Dependency and vulnerability scans | CI runs pip-audit (runtime dependencies only), `npm audit --omit=dev`, and Trivy fs. pypdf 6.21.4, cryptography 50.0.2, and a postcss 8.5.35 override clear the previously failing runtime advisories; local API suite, web lint/typecheck/build, and `npm audit` are green |
 | Live third-party providers | not run (requires user BYOK keys) |
 | Browser E2E (Playwright) | not run |
