@@ -8,8 +8,8 @@ over the workspace's chunks, which keeps behaviour identical at small scale.
 
 from __future__ import annotations
 
+import logging
 import math
-import re
 import uuid
 from dataclasses import dataclass, field
 
@@ -19,12 +19,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.models import Chunk, Document
 from app.services.rag.embeddings import Embedder
+from app.services.rag.rerank import (
+    LexicalReranker,
+    RerankCandidate,
+    Reranker,
+    lexical_score,
+    tokenize,
+)
 
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
-_STOPWORDS = {
-    "the", "a", "an", "and", "or", "of", "to", "in", "is", "are", "was", "were",
-    "for", "on", "with", "how", "what", "why", "when", "where", "do", "does",
-}
+logger = logging.getLogger(__name__)
+
 _RRF_K = 60
 
 
@@ -53,38 +57,6 @@ class _Candidate:
     vector_score: float = 0.0
     fts_score: float = 0.0
     meta_scores: dict[str, float] = field(default_factory=dict)
-
-
-def tokenize(text: str) -> list[str]:
-    return [token for token in _TOKEN_RE.findall(text.lower()) if len(token) > 1 and token not in _STOPWORDS]
-
-
-def lexical_score(query_tokens: list[str], chunk: Chunk, document_title: str) -> float:
-    if not query_tokens:
-        return 0.0
-    content_tokens = _TOKEN_RE.findall(chunk.content.lower())
-    if not content_tokens:
-        return 0.0
-    counts: dict[str, int] = {}
-    for token in content_tokens:
-        counts[token] = counts.get(token, 0) + 1
-    wanted = set(query_tokens)
-    matched = wanted & set(counts)
-    coverage = len(matched) / max(1, len(wanted))
-    tf = sum(1.0 + math.log1p(counts.get(token, 0)) for token in wanted if token in counts)
-    tf_norm = tf / (1.0 + math.log1p(len(content_tokens)))
-    score = coverage * 2.0 + tf_norm
-    phrase = " ".join(query_tokens)
-    if len(query_tokens) > 1 and phrase in chunk.content.lower():
-        score += 1.5
-    heading_text = " ".join(chunk.heading_path or []).lower()
-    title_text = document_title.lower()
-    for token in wanted:
-        if token in heading_text:
-            score += 0.4
-        if token in title_text:
-            score += 0.3
-    return score
 
 
 def cosine_similarity(left: list[float], right: list[float]) -> float:
@@ -125,6 +97,7 @@ async def retrieve(
     query: str,
     limit: int = 6,
     candidates: int = 20,
+    reranker: Reranker | None = None,
 ) -> list[Citation]:
     chunk_count = (
         await session.execute(
@@ -226,7 +199,13 @@ async def retrieve(
             )
         ).all()
         scored_fts = [
-            (lexical_score(query_tokens, chunk, title), chunk, title, uri) for chunk, title, uri in rows
+            (
+                lexical_score(query_tokens, chunk.content, list(chunk.heading_path or []), title),
+                chunk,
+                title,
+                uri,
+            )
+            for chunk, title, uri in rows
         ]
         scored_fts.sort(key=lambda item: item[0], reverse=True)
         for rank, (score, chunk, title, uri) in enumerate(scored_fts[:candidates], start=1):
@@ -248,11 +227,30 @@ async def retrieve(
         fused.append((score, candidate))
     fused.sort(key=lambda item: item[0], reverse=True)
 
-    # --- lexical rerank ---------------------------------------------------- -
+    # --- rerank (BYOK provider when configured, lexical otherwise) ---------
+    top_candidates = fused[: max(limit * 3, limit)]
+    rerank_inputs = [
+        RerankCandidate(
+            text=candidate.chunk.content,
+            title=candidate.document_title,
+            heading_path=list(candidate.chunk.heading_path or []),
+        )
+        for _score, candidate in top_candidates
+    ]
+    active_reranker: Reranker = reranker or LexicalReranker()
+    try:
+        rerank_scores = await active_reranker.rerank_scores(query, rerank_inputs)
+        if len(rerank_scores) != len(top_candidates):
+            raise ValueError("reranker returned an unexpected score count")
+    except Exception:  # noqa: BLE001 - reranking must never break retrieval
+        logger.warning(
+            "reranker %s failed; falling back to lexical scores", type(active_reranker).__name__
+        )
+        rerank_scores = await LexicalReranker().rerank_scores(query, rerank_inputs)
+
     reranked: list[tuple[float, _Candidate]] = []
-    for rrf_score, candidate in fused[: max(limit * 3, limit)]:
-        lex = lexical_score(query_tokens, candidate.chunk, candidate.document_title)
-        final = rrf_score * 100.0 + lex
+    for (rrf_score, candidate), rerank_score in zip(top_candidates, rerank_scores, strict=True):
+        final = rrf_score * 100.0 + rerank_score
         candidate.meta_scores["rerank"] = final
         reranked.append((final, candidate))
     reranked.sort(key=lambda item: item[0], reverse=True)

@@ -36,6 +36,7 @@ from app.services.rag.ingest import (
     process_version,
 )
 from app.services.rag.parsers import is_supported_document
+from app.services.rag.rerank import build_reranker
 from app.services.rag.retrieval import retrieve
 
 logger = logging.getLogger(__name__)
@@ -348,10 +349,14 @@ async def search_workspace(
     embedder = await build_embedder(
         session, settings, org_id=context.org.id, workspace_id=workspace.id
     )
+    reranker = await build_reranker(
+        session, settings, org_id=context.org.id, workspace_id=workspace.id
+    )
     citations = await retrieve(
         session,
         settings,
         embedder,
+        reranker=reranker,
         org_id=context.org.id,
         workspace_id=workspace.id,
         query=payload.query,

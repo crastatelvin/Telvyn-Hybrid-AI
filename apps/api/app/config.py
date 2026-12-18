@@ -96,6 +96,7 @@ class Settings(BaseSettings):
     embedding_dim: int = Field(768, alias="EMBEDDING_DIM")
     embedding_fallback: str = Field("hash", alias="TELVYN_EMBEDDING_FALLBACK")
     rerank_provider: str = Field("lexical", alias="TELVYN_RERANK_PROVIDER")
+    rerank_model: str = Field("", alias="TELVYN_RERANK_MODEL")
     chunk_max_chars: int = Field(2400, alias="TELVYN_CHUNK_MAX_CHARS")
     chunk_overlap_chars: int = Field(200, alias="TELVYN_CHUNK_OVERLAP_CHARS")
 
