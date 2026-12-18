@@ -32,6 +32,7 @@ DIRECT_KEYS = {
     "S3_SECRET_KEY": lambda: secrets.token_urlsafe(32),
     "SEARXNG_SECRET": lambda: secrets.token_hex(32),
     "NEO4J_PASSWORD": lambda: secrets.token_urlsafe(24),
+    "GRAFANA_ADMIN_PASSWORD": lambda: secrets.token_urlsafe(24),
 }
 
 

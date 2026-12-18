@@ -56,7 +56,7 @@ A feature is done only when it has:
 | default | web, api, worker, postgres, redis, seaweedfs, searxng, caddy | Minimum real deployment |
 | `local-llm` | ollama | Fully local models, no API key |
 | `graph` | neo4j | Neo4j is provisioned; graph features are Phase 4 |
-| observability | prometheus, grafana, loki | Planned for Phase 5 |
+| observability | collector, Tempo, Prometheus, Grafana | Implemented in Phase 5; Loki/log pipeline not included |
 | dev | mailpit, adminer, neo4j browser | Not included; use the local dev workflow |
 
 ### Resource requirements
@@ -595,7 +595,7 @@ Jobs are idempotent, retried with backoff, and record status/errors in DB. Dead-
 ## 12. Observability
 
 - Structured JSON logs with request/run IDs; redact secrets.
-- OpenTelemetry traces for API, retrieval, provider calls, jobs.
+- OpenTelemetry traces for API and worker processes (route/DB/HTTP spans; Arq job boundaries are not yet spanned).
 - Prometheus metrics: request latency, error rate, tokens, cost, queue depth, ingestion failures, retrieval latency.
 - Optional self-hosted Langfuse for LLM traces; disabled by default.
 - Run inspector provides replay without paid tracing.

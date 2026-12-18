@@ -60,6 +60,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.storage = get_storage(settings)
         app.state.embedder = get_embedder(settings)
 
+        telemetry_shutdown = None
+        if settings.otel_enabled:
+            from app.observability import setup_telemetry
+
+            telemetry_shutdown = setup_telemetry(
+                settings,
+                service_name="telvyn-api",
+                engine=engine,
+                app=app,
+            )
+
         if settings.auto_create_tables:
             from app import models  # noqa: F401 - registers metadata
 
@@ -74,6 +85,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            if telemetry_shutdown is not None:
+                telemetry_shutdown()
             await app.state.limiter.close()
             await engine.dispose()
             logger.info("telvyn api stopped")

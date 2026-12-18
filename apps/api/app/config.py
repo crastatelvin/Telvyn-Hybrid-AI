@@ -37,6 +37,13 @@ class Settings(BaseSettings):
     env: str = Field("development", alias="TELVYN_ENV")
     log_level: str = Field("INFO", alias="TELVYN_LOG_LEVEL")
 
+    # OpenTelemetry tracing (opt-in). Export endpoint is the OTLP/HTTP trace
+    # receiver (e.g. http://otel-collector:4318 or an OTLP-compatible base URL).
+    otel_enabled: bool = Field(False, alias="TELVYN_OTEL_ENABLED")
+    otel_endpoint: str = Field("", alias="TELVYN_OTEL_ENDPOINT")
+    otel_service_name: str = Field("telvyn-api", alias="TELVYN_OTEL_SERVICE_NAME")
+    otel_sampler_rate: float = Field(1.0, gt=0, le=1, alias="TELVYN_OTEL_SAMPLER_RATE")
+
     web_origin: str = Field("http://localhost:3000", alias="TELVYN_WEB_ORIGIN")
     cookie_secure: bool = Field(False, alias="TELVYN_COOKIE_SECURE")
     cookie_domain: str | None = Field(None, alias="TELVYN_COOKIE_DOMAIN")

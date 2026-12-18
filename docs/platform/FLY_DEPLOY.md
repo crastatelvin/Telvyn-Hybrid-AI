@@ -132,6 +132,27 @@ Mistral) can be enabled on Fly by adding those keys in the UI and setting the
 For fully local models, keep using the Compose/Kiri stack with the
 `local-llm` profile.
 
+## Optional tracing (OpenTelemetry)
+
+Tracing is off by default and is not provisioned by `fly-deploy.sh`. If you
+want traces, run the collector/Tempo/Prometheus/Grafana stack on a separate
+host (or another self-hosted OTLP backend) and point the API at it with
+secrets:
+
+```bash
+fly secrets set -a telvyn-api \
+  TELVYN_OTEL_ENABLED=true \
+  TELVYN_OTEL_ENDPOINT=https://otel.example.com \
+  TELVYN_OTEL_SAMPLER_RATE=0.1
+```
+
+Use an HTTPS endpoint for public networks; the exporter appends `/v1/traces`.
+The worker reports as service `telvyn-worker`. Do not run Tempo on the 1 GB API
+VM that also runs ClamAV unless memory headroom is verified. See
+[OBSERVABILITY.md](OBSERVABILITY.md) for the local Compose profile, metrics,
+alerts, and data-handling notes. There is no automatic Fly provisioning for
+the observability stack, and no paid tracing service is required.
+
 ## Secrets reference
 
 Set on `telvyn-api` by `fly_secrets.py` (plus fly-managed ones):

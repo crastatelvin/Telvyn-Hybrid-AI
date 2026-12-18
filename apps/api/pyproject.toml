@@ -30,6 +30,11 @@ dependencies = [
   "beautifulsoup4~=4.12",
   "pgvector~=0.3",
   "neo4j~=5.26",
+  "opentelemetry-sdk>=1.24,<2",
+  "opentelemetry-exporter-otlp-proto-http>=1.24,<2",
+  "opentelemetry-instrumentation-fastapi>=0.45,<1",
+  "opentelemetry-instrumentation-sqlalchemy>=0.45,<1",
+  "opentelemetry-instrumentation-httpx>=0.45,<1",
 ]
 
 [project.optional-dependencies]

@@ -90,10 +90,18 @@ async def startup(ctx: dict[str, Any]) -> None:
     ctx["settings"] = settings
     ctx["storage"] = get_storage(settings)
     ctx["embedder"] = get_embedder(settings)
+    from app.observability import setup_telemetry
+
+    ctx["otel_shutdown"] = setup_telemetry(
+        settings, service_name="telvyn-worker", engine=engine
+    )
     logger.info("worker started")
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:
+    otel_shutdown = ctx.get("otel_shutdown")
+    if otel_shutdown is not None:
+        otel_shutdown()
     engine = ctx.get("engine")
     if engine is not None:
         await engine.dispose()
