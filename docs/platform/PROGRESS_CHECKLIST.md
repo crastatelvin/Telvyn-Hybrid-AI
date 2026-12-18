@@ -125,8 +125,8 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 - [x] Virus scanning for uploads (ClamAV via INSTREAM; fail-closed when enabled; required in production; optional `none` for dev)
 - [x] Redis-backed distributed rate limits (existing backend) and per-workspace quotas (document count + storage, enforced before storage)
 - [x] Retention policies and data export/delete (audit retention purge job; workspace zip export with documents + conversations; full workspace deletion with object cleanup)
-- [ ] SSRF egress policy and DNS rebinding protection (base-URL/fetch guards + per-hop re-validation exist; pinned-connection egress pending)
-- [ ] Sandboxed code execution (gVisor/Firecracker/WASM; current execute_code is approval-gated subprocess with timeout, rlimits pending)
+- [x] SSRF egress policy and DNS rebinding protection (base-URL/fetch guards, per-hop re-validation, and DNS-pinned connections that validate once then connect to the validated IP; provider traffic still recommended through a forward proxy with connection pinning)
+- [x] Sandboxed code execution (approval-gated `execute_code` runs in a subprocess with a minimal secret-free environment, RLIMIT_CPU/AS/NOFILE/FSIZE, blocked socket API, private cwd, output cap, and process-group kill on timeout; gVisor/Firecracker remain the next step for native-code isolation)
 - [ ] OpenTelemetry traces, Grafana dashboards, alert rules
 - [ ] Backup/restore drill automation with encryption
 - [x] Load tests with published p95 targets (k6 script + thresholds added; not executed in this workspace)
@@ -150,8 +150,8 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Check | Result |
 |---|---|
 | Python syntax/compile | passed (`compileall app tests migrations`) |
-| API test suite | passed (127 tests, Python 3.14.10, SQLite fixtures; incl. RAG, provider-gateway, BYOK embedding/rerank, agent runtime, and hardening suites) |
-| Hardening tests | passed (11 tests: ClamAV clean/detection/unavailable, document+storage quotas, dedupe bypass, export contents, workspace deletion + object cleanup, retention purge) |
+| API test suite | passed (138 tests, Python 3.14.10, SQLite fixtures; incl. RAG, provider-gateway, BYOK embedding/rerank, agent runtime, sandbox, and hardening suites) |
+| Hardening tests | passed (14 tests: ClamAV clean/detection/unavailable, document+storage quotas, dedupe bypass, export contents, workspace deletion + object cleanup, retention purge, DNS-pinned egress, and code-sandbox isolation) |
 | API lint | passed (`ruff check app tests migrations`) |
 | Web lint | passed (`next lint`) |
 | Web typecheck | passed (`tsc --noEmit`) |

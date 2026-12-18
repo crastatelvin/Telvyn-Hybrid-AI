@@ -26,6 +26,8 @@ from app.models import (
     User,
     Workspace,
 )
+from app.services import egress
+from app.services.rag.fetch import fetch_url
 from app.services.security.malware import scan_or_raise
 from app.workers.settings import purge_expired
 from tests.conftest import csrf_headers, register
@@ -329,3 +331,75 @@ async def test_retention_purge_deletes_old_audit_logs_but_keeps_recent(client, a
         )
         assert old.scalar_one() == 0
         assert recent.scalar_one() == 1
+
+
+async def _start_http_server(body: bytes) -> tuple[asyncio.AbstractServer, int]:
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: "
+            + str(len(body)).encode()
+            + b"\r\nConnection: close\r\n\r\n"
+            + body
+        )
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = int(server.sockets[0].getsockname()[1])
+    return server, port
+
+
+async def test_fetch_url_uses_pinned_egress_client(settings):
+    server, port = await _start_http_server(b"pinned body")
+    try:
+        fetched = await fetch_url(f"http://127.0.0.1:{port}/doc.md", settings)
+        assert fetched.data == b"pinned body"
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def test_fetch_url_blocks_private_when_not_allowed(settings):
+    server, port = await _start_http_server(b"nope")
+    blocked_settings = settings.model_copy(update={"allow_private_provider_urls": False})
+    try:
+        with pytest.raises(AppError) as excinfo:
+            await fetch_url(f"http://127.0.0.1:{port}/doc.md", blocked_settings)
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert excinfo.value.status_code == 400
+    assert excinfo.value.code == "invalid_url"
+
+
+async def test_resolve_allowed_ip_prefers_public_and_rejects_private_only(monkeypatch):
+    class Loop:
+        def __init__(self, addresses: list[str]) -> None:
+            self._addresses = addresses
+
+        async def getaddrinfo(self, host, port, type=0):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))
+                for address in self._addresses
+            ]
+
+    monkeypatch.setattr(
+        egress.asyncio, "get_running_loop", lambda: Loop(["93.184.216.34", "127.0.0.1"])
+    )
+    assert (
+        await egress.resolve_allowed_ip("example.com", 443, allow_private=False)
+        == "93.184.216.34"
+    )
+
+    monkeypatch.setattr(
+        egress.asyncio, "get_running_loop", lambda: Loop(["127.0.0.1"])
+    )
+    with pytest.raises(AppError) as excinfo:
+        await egress.resolve_allowed_ip("example.com", 443, allow_private=False)
+    assert excinfo.value.code == "egress_blocked"
+
+    assert (
+        await egress.resolve_allowed_ip("example.com", 443, allow_private=True)
+        == "127.0.0.1"
+    )

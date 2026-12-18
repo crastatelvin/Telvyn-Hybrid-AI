@@ -83,6 +83,14 @@ class Settings(BaseSettings):
     max_workspace_storage_mb: int = Field(5120, alias="TELVYN_MAX_WORKSPACE_STORAGE_MB")
     audit_retention_days: int = Field(365, alias="TELVYN_AUDIT_RETENTION_DAYS")
 
+    # Agent code execution sandbox. The child process gets a minimal
+    # environment (no secrets), hard CPU/memory/file-size limits, and its
+    # socket API is patched so it cannot open outbound connections.
+    agent_code_memory_mb: int = Field(512, alias="TELVYN_AGENT_CODE_MEMORY_MB")
+    agent_code_timeout_seconds: int = Field(60, alias="TELVYN_AGENT_CODE_TIMEOUT_SECONDS")
+    agent_code_max_output_chars: int = Field(20000, alias="TELVYN_AGENT_CODE_MAX_OUTPUT_CHARS")
+    agent_code_max_source_chars: int = Field(200_000, alias="TELVYN_AGENT_CODE_MAX_SOURCE_CHARS")
+
     # Object storage: S3-compatible (SeaweedFS in the compose stack). The
     # "auto" backend uses S3 when credentials are set, otherwise local disk.
     storage_backend: str = Field("auto", alias="TELVYN_STORAGE_BACKEND")
@@ -159,6 +167,18 @@ class Settings(BaseSettings):
     def validate_non_negative_retention(cls, value: int) -> int:
         if value < 0:
             raise ValueError("TELVYN_AUDIT_RETENTION_DAYS cannot be negative (0 keeps forever)")
+        return value
+
+    @field_validator(
+        "agent_code_memory_mb",
+        "agent_code_timeout_seconds",
+        "agent_code_max_output_chars",
+        "agent_code_max_source_chars",
+    )
+    @classmethod
+    def validate_positive_sandbox_limits(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("agent sandbox limits must be greater than zero")
         return value
 
     @model_validator(mode="after")

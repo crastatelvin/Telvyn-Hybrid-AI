@@ -20,6 +20,7 @@ import httpx
 
 from app.config import Settings
 from app.errors import AppError
+from app.services.egress import build_client
 from app.services.net import _is_blocked_ip  # noqa: PLC2701 - shared guard helper
 
 logger = logging.getLogger(__name__)
@@ -80,9 +81,9 @@ async def fetch_url(url: str, settings: Settings) -> FetchedUrl:
     for _ in range(_MAX_REDIRECTS + 1):
         await _validate_fetch_url(current, allow_private=settings.allow_private_provider_urls)
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(30.0, connect=10.0),
-                follow_redirects=False,
+            async with build_client(
+                allow_private=settings.allow_private_provider_urls,
+                timeout=30.0,
                 headers={"User-Agent": "Telvyn/0.1 (+document ingestion)"},
             ) as client:
                 async with client.stream("GET", current) as response:

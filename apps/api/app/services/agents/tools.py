@@ -8,8 +8,6 @@ This module provides:
 
 from __future__ import annotations
 
-import asyncio
-import tempfile
 import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime
@@ -27,8 +25,11 @@ from app.services.agents.models import (
     AgentTool,
     AgentToolInvocation,
 )
+from app.services.agents.sandbox import run_python_code
 from app.services.rag.embeddings import HashEmbedder
 from app.services.rag.retrieval import retrieve
+
+MAX_SOURCE_CHARS = 200_000
 
 
 class ToolError(Exception):
@@ -419,6 +420,11 @@ class CodeExecutionTool(BaseTool):
         code = args.get("code", "").strip()
         if not code:
             raise ToolError("Code cannot be empty", "EMPTY_CODE")
+        if len(code) > MAX_SOURCE_CHARS:
+            raise ToolError(
+                f"Code exceeds the {MAX_SOURCE_CHARS}-character limit",
+                "CODE_TOO_LARGE",
+            )
         timeout = args.get("timeout", 30)
         if not isinstance(timeout, int) or timeout < 1 or timeout > 60:
             timeout = 30
@@ -432,53 +438,13 @@ class CodeExecutionTool(BaseTool):
         args: dict[str, Any],
         user: User,
     ) -> dict[str, Any]:
-        code = args["code"]
-        timeout = args["timeout"]
-
-        # Create a temporary file with the code
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
-            f.write(code)
-            temp_path = f.name
-
-        try:
-            # Run in subprocess with limited resources
-            proc = await asyncio.create_subprocess_exec(
-                "python3",
-                temp_path,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                # Limit resources (Linux only)
-                # preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CPU, (timeout, timeout)),
-            )
-
-            try:
-                stdout, stderr = await asyncio.wait_for(
-                    proc.communicate(), timeout=timeout
-                )
-            except TimeoutError:
-                proc.kill()
-                await proc.wait()
-                return {
-                    "stdout": "",
-                    "stderr": f"Execution timed out after {timeout}s",
-                    "returncode": -1,
-                    "timed_out": True,
-                }
-
-            return {
-                "stdout": stdout.decode("utf-8", errors="replace")[-10000:],
-                "stderr": stderr.decode("utf-8", errors="replace")[-10000:],
-                "returncode": proc.returncode,
-                "timed_out": False,
-            }
-
-        finally:
-            # Clean up temp file
-            import os
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
+        settings = get_settings()
+        return await run_python_code(
+            args["code"],
+            timeout_seconds=args["timeout"],
+            memory_mb=settings.agent_code_memory_mb,
+            max_output_chars=settings.agent_code_max_output_chars,
+        )
 
 
 class FileReadTool(BaseTool):
