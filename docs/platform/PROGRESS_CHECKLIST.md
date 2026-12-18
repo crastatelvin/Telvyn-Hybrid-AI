@@ -153,6 +153,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Python syntax/compile | passed (`compileall app tests migrations`) |
 | API test suite | passed (148 passed, 0 skipped with `TELVYN_TEST_POSTGRES_URL` against the repaired local `telvyn_prov`: 22 tables, revision `c1e7a4f9b2d6`; 147 passed, 1 skipped on SQLite-only runs; Python 3.14.10, incl. RAG, provider-gateway, BYOK embedding/rerank, agent runtime, sandbox, hardening, runtime-role provisioning guardrails, and observability suites; pypdf 6.21.4 and cryptography 50.0.2). Neo4j driver aligned to the pinned 5.26.0 and the full suite re-run green |
 | Hardening tests | passed (15 tests: ClamAV clean/detection/unavailable, document+storage quotas, dedupe bypass, export contents, workspace deletion + object cleanup, retention purge, DNS-pinned egress incl. per-hop redirect revalidation, and code-sandbox isolation) |
+| ClamAV E2E uploads | passed against the real clamd (127.0.0.1:3310, signatures refreshed): clean 120-line Markdown → `201` with `status=indexed` and 5 chunks; EICAR test string → `422 malware_detected` ("Eicar-Signature FOUND"); scanner-down behavior is covered by the 503 unit test. Ran with `TELVYN_MALWARE_SCANNER=clamav` against the local API |
 | Backup verifier | tested (synthetic valid archive passes; invalid dump magic rejected with exit 1); no live Postgres/age in this workspace, so the full restore drill remains outstanding |
 | API lint | passed (`ruff check app tests migrations`) |
 | Web lint | passed (`next lint`) |
@@ -161,7 +162,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Alembic round-trip (SQLite) | passed (upgrade → downgrade → upgrade, incl. RAG migration; `alembic check` clean) |
 | Alembic round-trip (Postgres) | passed (upgrade → downgrade base → upgrade with the RLS migration; 19 forced-RLS tables, 22 policies); re-verified after the transaction fix on a fresh database (22 tables persist) |
 | PostgreSQL RLS | passed against local Postgres 18 with a non-superuser, non-owner app role: cross-tenant insert rejected, cross-tenant update/delete affect 0 rows, no-tenant reads return 0 rows, API cross-tenant reads 404, and registration works under the system scope. The split sequence was reproduced locally on a repaired `telvyn_prov` (role created without grants → owner migration via `MIGRATION_DATABASE_URL` → provisioning → RLS pass; 22 tables) and the CI `rls` job runs it; the SQLite suite skips it |
-| RAG live paths (SeaweedFS/Ollama/Postgres FTS) | implemented; not exercised here (no Docker/Postgres/Ollama in this workspace) |
+| RAG live paths (SeaweedFS/Ollama/Postgres FTS) | ingest exercised with local storage + hash embeddings (clean 120-line Markdown → `indexed`, 5 chunks); SeaweedFS/Ollama/Postgres FTS paths not exercised here (no Docker/Postgres/Ollama) |
 | Compose YAML parse | passed (`yaml.safe_load`; Docker not available) |
 | Docker Compose config/boot | not run (Docker unavailable in this workspace) |
 | PostgreSQL migration round-trip | passed locally on a fresh database (upgrade → downgrade base → upgrade; 22 tables) and in CI; `telvyn_prov` was repaired with the fixed transaction (22 tables, revision `c1e7a4f9b2d6`), and the full suite with RLS enabled passes 148/0 |
