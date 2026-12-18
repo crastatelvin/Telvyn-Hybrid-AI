@@ -1,8 +1,11 @@
 "use client";
 
+import { motion } from "framer-motion";
+import { ArrowUpRight, Bot, Check, Copy, FileText, User } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ChatMessage, Citation } from "@/lib/types";
 import { Markdown } from "@/components/Markdown";
+import { TypingDots } from "@/components/premium";
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -20,7 +23,10 @@ function CopyButton({ text }: { text: string }) {
         }
       }}
     >
-      {copied ? "Copied" : "Copy"}
+      <span className="flex items-center gap-1">
+        {copied ? <Check size={12} className="text-brand-300" /> : <Copy size={12} />}
+        {copied ? "Copied" : "Copy"}
+      </span>
     </button>
   );
 }
@@ -47,12 +53,17 @@ export function CitationList({ citations }: { citations: Citation[] }) {
       <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">Sources</p>
       <ol className="space-y-2">
         {citations.map((citation, index) => (
-          <li
+          <motion.li
             key={citation.chunk_id}
-            className="rounded-lg border border-ink-700 bg-ink-900/60 p-3 text-xs leading-5 text-slate-400"
+            whileHover={{ x: 4 }}
+            transition={{ type: "spring", stiffness: 380, damping: 26 }}
+            className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3.5 text-xs leading-5 text-zinc-400 shadow-card transition-colors duration-300 hover:border-brand-400/40 hover:bg-white/[0.05]"
           >
-            <p className="font-medium text-slate-200">
-              <span className="mr-1.5 text-brand-300">[{index + 1}]</span>
+            <p className="flex items-center gap-2 font-medium text-zinc-100">
+              <span className="flex h-5 min-w-5 items-center justify-center rounded-md bg-brand-400/15 px-1 font-mono text-[10px] font-semibold text-brand-300">
+                {index + 1}
+              </span>
+              <FileText size={14} className="shrink-0 text-brand-300" />
               {citation.document_title}
               {citation.heading_path.length > 0 && (
                 <span className="font-normal text-slate-500"> — {citation.heading_path.join(" › ")}</span>
@@ -70,7 +81,7 @@ export function CitationList({ citations }: { citations: Citation[] }) {
                 {citation.source_uri}
               </a>
             )}
-          </li>
+          </motion.li>
         ))}
       </ol>
     </div>
@@ -105,7 +116,9 @@ export function MessageList({
       <div className="mx-auto flex w-full max-w-chat flex-1 flex-col justify-center px-5 py-12">
         <div className="mb-8">
           <p className="mb-2 text-xs font-semibold uppercase tracking-[0.22em] text-brand-300">Telvyn workspace</p>
-          <h1 className="text-3xl font-semibold tracking-tight text-white">What are you working on?</h1>
+          <h1 className="text-3xl font-semibold tracking-tight text-white">
+            What are you <span className="text-gradient font-serif font-normal italic">working on?</span>
+          </h1>
           <p className="mt-3 max-w-xl text-sm leading-6 text-slate-400">
             Ask about architecture, operations, security, or code. Answers stream from the provider
             and model you choose. Nothing is measured or claimed unless the provider reports it.
@@ -117,13 +130,19 @@ export function MessageList({
             "Draft a production checklist for rotating third-party API keys.",
             "Review a Next.js + FastAPI + Postgres architecture for a multi-tenant AI app.",
           ].map((prompt) => (
-            <button
+            <motion.button
               key={prompt}
+              whileHover={{ y: -3 }}
+              whileTap={{ scale: 0.98 }}
               onClick={() => onStarter(prompt)}
-              className="surface p-4 text-left text-sm leading-6 text-slate-300 transition hover:border-brand-500/50 hover:text-white"
+              className="surface group relative p-4 text-left text-sm leading-6 text-zinc-300 transition-colors duration-300 hover:border-brand-400/40 hover:text-white"
             >
               {prompt}
-            </button>
+              <ArrowUpRight
+                size={15}
+                className="absolute right-3 top-3 text-brand-300 opacity-0 transition-all duration-300 group-hover:translate-x-0.5 group-hover:opacity-100"
+              />
+            </motion.button>
           ))}
         </div>
       </div>
@@ -133,22 +152,33 @@ export function MessageList({
   return (
     <div className="mx-auto w-full max-w-chat flex-1 px-4 py-6 sm:px-6">
       <div className="space-y-7">
-        {messages.map((message) => {
+        {messages.map((message, index) => {
           const isUser = message.role === "user";
           const isPending = message.role === "assistant" && !message.content && streaming;
+          const showCaret =
+            streaming && !isUser && index === messages.length - 1 && Boolean(message.content);
           return (
-            <article key={message.id} className="group animate-rise">
+            <motion.article
+              key={message.id}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+              className="group"
+            >
               <div className="mb-2 flex items-center gap-2">
-                <span
-                  className={`flex h-7 w-7 items-center justify-center rounded-lg text-[11px] font-semibold ${
+                <motion.span
+                  initial={{ scale: 0.6, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ type: "spring", stiffness: 420, damping: 24 }}
+                  className={`flex h-8 w-8 items-center justify-center rounded-xl ${
                     isUser
-                      ? "bg-ink-700 text-slate-200"
-                      : "bg-brand-500/15 text-brand-300 ring-1 ring-brand-500/30"
+                      ? "border border-white/10 bg-white/[0.08] text-zinc-200"
+                      : "bg-gradient-to-br from-brand-400 to-accent-500 text-black shadow-glow"
                   }`}
                   aria-hidden
                 >
-                  {isUser ? "You" : "T"}
-                </span>
+                  {isUser ? <User size={15} /> : <Bot size={16} />}
+                </motion.span>
                 <span className="text-sm font-medium text-slate-300">{isUser ? "You" : "Telvyn"}</span>
                 <Timestamp value={message.created_at} />
                 {!isUser && message.content && (
@@ -162,9 +192,18 @@ export function MessageList({
               ) : (
                 <div className="pl-9">
                   {isPending ? (
-                    <div className="flex items-center gap-2 text-sm text-slate-400" aria-live="polite">
-                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-brand-400" />
-                      Waiting for the first token…
+                    <div className="flex items-center gap-2.5 text-sm" aria-live="polite">
+                      <TypingDots />
+                      <span className="animate-shimmer bg-gradient-to-r from-zinc-500 via-zinc-200 to-zinc-500 bg-[length:200%_auto] bg-clip-text text-transparent">
+                        Waiting for the first token…
+                      </span>
+                    </div>
+                  ) : showCaret ? (
+                    <div className="flex items-start gap-1.5">
+                      <div className="min-w-0 flex-1">
+                        <Markdown content={message.content} />
+                      </div>
+                      <span className="animate-caret mt-1.5 h-4 w-[7px] shrink-0 rounded-sm bg-brand-400" aria-hidden />
                     </div>
                   ) : (
                     <Markdown content={message.content} />
@@ -177,7 +216,7 @@ export function MessageList({
                   )}
                 </div>
               )}
-            </article>
+            </motion.article>
           );
         })}
         <div ref={bottomRef} />

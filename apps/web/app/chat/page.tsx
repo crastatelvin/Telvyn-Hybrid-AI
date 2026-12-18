@@ -2,7 +2,10 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { motion } from "framer-motion";
+import { AlertTriangle, ArrowUp, BookOpenText, Menu, Square } from "lucide-react";
 import { api, ApiError, streamChat } from "@/lib/api";
+import { TypingDots } from "@/components/premium";
 import type {
   ChatMessage,
   ConversationSummary,
@@ -336,7 +339,9 @@ export default function ChatPage() {
     return (
       <main className="flex min-h-dvh flex-col items-center justify-center gap-4">
         <Logo />
-        <p className="text-sm text-slate-400">Loading your workspace…</p>
+        <span className="flex items-center gap-2.5 text-sm text-zinc-400">
+          Loading your workspace <TypingDots />
+        </span>
       </main>
     );
   }
@@ -378,14 +383,16 @@ export default function ChatPage() {
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-16 shrink-0 items-center gap-3 border-b border-ink-700/70 px-3 sm:px-5">
-          <button
+        <header className="flex h-16 shrink-0 items-center gap-3 border-b border-white/[0.07] bg-ink-950/70 px-3 backdrop-blur-xl sm:px-5">
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.92 }}
             className="btn px-2.5 lg:hidden"
             onClick={() => setSidebarOpen(true)}
             aria-label="Open navigation"
           >
-            ☰
-          </button>
+            <Menu size={17} />
+          </motion.button>
           <div className="min-w-0">
             <h1 className="truncate text-sm font-medium text-slate-200" title={conversationTitle}>
               {conversationTitle}
@@ -432,16 +439,30 @@ export default function ChatPage() {
                 .find((option) => option.provider === provider)
                 ?.models.map((name) => <option key={name} value={name} />)}
             </datalist>
-            <label className="hidden items-center gap-1.5 text-xs text-slate-400 sm:flex" title="Retrieve matching passages from this workspace's documents and cite them">
-              <input
-                type="checkbox"
-                className="h-3.5 w-3.5 accent-teal-400"
-                checked={useKnowledge}
-                onChange={(event) => setUseKnowledge(event.target.checked)}
-                disabled={sending}
-              />
+            <button
+              type="button"
+              role="switch"
+              aria-checked={useKnowledge}
+              aria-label="Use workspace knowledge"
+              title="Retrieve matching passages from this workspace's documents and cite them"
+              onClick={() => setUseKnowledge((value) => !value)}
+              disabled={sending}
+              className="hidden items-center gap-2 text-xs text-zinc-400 transition hover:text-white disabled:opacity-50 sm:flex"
+            >
+              <span
+                className={`flex h-5 w-9 items-center rounded-full border px-0.5 transition-colors duration-300 ${
+                  useKnowledge ? "border-brand-300/60 bg-brand-400/80" : "border-white/15 bg-white/10"
+                }`}
+              >
+                <motion.span
+                  animate={{ x: useKnowledge ? 16 : 0 }}
+                  transition={{ type: "spring", stiffness: 500, damping: 32 }}
+                  className="h-3.5 w-3.5 rounded-full bg-white shadow"
+                />
+              </span>
+              <BookOpenText size={14} className={useKnowledge ? "text-brand-300" : ""} />
               Knowledge
-            </label>
+            </button>
             <button className="btn hidden py-1.5 text-xs sm:inline-flex" onClick={startNewConversation} disabled={sending}>
               New chat
             </button>
@@ -449,8 +470,16 @@ export default function ChatPage() {
         </header>
 
         {error && (
-          <div role="alert" className="border-b border-red-500/30 bg-red-500/10 px-4 py-2.5 text-sm text-red-200">
+          <motion.div
+            key={`${error}-${errorRequestId ?? ""}`}
+            role="alert"
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0, x: [0, -6, 6, -3, 3, 0] }}
+            transition={{ duration: 0.4 }}
+            className="border-b border-red-400/25 bg-red-500/[0.08] px-4 py-2.5 text-sm text-red-200 backdrop-blur"
+          >
             <div className="mx-auto flex max-w-chat items-start gap-3">
+              <AlertTriangle size={16} className="mt-0.5 shrink-0 text-red-300" />
               <p className="flex-1">
                 {error}
                 {errorRequestId && (
@@ -458,7 +487,7 @@ export default function ChatPage() {
                 )}
               </p>
               <button
-                className="rounded px-1.5 text-red-300 hover:bg-red-500/10"
+                className="rounded-lg px-1.5 text-red-300 transition hover:bg-red-500/15"
                 onClick={() => {
                   setError(null);
                   setErrorRequestId(null);
@@ -468,13 +497,13 @@ export default function ChatPage() {
                 ✕
               </button>
             </div>
-          </div>
+          </motion.div>
         )}
 
         <div className="scroll-thin flex flex-1 flex-col overflow-y-auto">
           {loadingWorkspace ? (
-            <div className="flex flex-1 items-center justify-center text-sm text-slate-500">
-              Loading conversations…
+            <div className="flex flex-1 items-center justify-center gap-2.5 text-sm text-zinc-500">
+              Loading conversations <TypingDots />
             </div>
           ) : (
             <MessageList messages={messages} streaming={sending} onStarter={(prompt) => void send(prompt)} />
@@ -482,17 +511,17 @@ export default function ChatPage() {
         </div>
 
         <form
-          className="shrink-0 border-t border-ink-700/70 bg-ink-950/80 px-3 py-3 backdrop-blur sm:px-5"
+          className="shrink-0 border-t border-white/[0.07] bg-ink-950/70 px-3 py-3 backdrop-blur-xl sm:px-5"
           onSubmit={(event) => {
             event.preventDefault();
             void send();
           }}
         >
           <div className="mx-auto max-w-chat">
-            <div className="surface flex items-end gap-2 p-2">
+            <div className="surface flex items-end gap-2 rounded-[1.4rem] p-2 transition-all duration-300 focus-within:border-brand-400/50 focus-within:shadow-glow">
               <textarea
                 ref={composerRef}
-                className="max-h-40 min-h-[44px] flex-1 resize-none bg-transparent px-2 py-2.5 text-[15px] leading-6 text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                className="max-h-40 min-h-[44px] flex-1 resize-none bg-transparent px-2 py-2.5 text-[15px] leading-6 text-zinc-100 placeholder:text-zinc-600 focus:outline-none"
                 value={input}
                 onChange={(event) => {
                   setInput(event.target.value);
@@ -511,17 +540,36 @@ export default function ChatPage() {
                 aria-label="Message"
               />
               {sending ? (
-                <button type="button" className="btn mb-0.5" onClick={stop}>
-                  Stop
-                </button>
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.92 }}
+                  className="btn btn-danger mb-0.5 rounded-full px-3.5"
+                  onClick={stop}
+                  aria-label="Stop generating"
+                >
+                  <Square size={13} fill="currentColor" /> Stop
+                </motion.button>
               ) : (
-                <button type="submit" className="btn btn-primary mb-0.5" disabled={!input.trim() || !canWrite}>
-                  Send
-                </button>
+                <motion.button
+                  type="submit"
+                  whileTap={{ scale: 0.88 }}
+                  whileHover={{ scale: 1.06 }}
+                  transition={{ type: "spring", stiffness: 500, damping: 22 }}
+                  className="mb-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-brand-400 to-accent-500 text-black shadow-glow transition hover:brightness-110 disabled:pointer-events-none disabled:opacity-35 disabled:shadow-none"
+                  disabled={!input.trim() || !canWrite}
+                  aria-label="Send message"
+                >
+                  <ArrowUp size={17} strokeWidth={2.5} />
+                </motion.button>
               )}
             </div>
-            <div className="mt-1.5 flex items-center justify-between gap-3 px-1 text-[11px] text-slate-600">
-              <span>Enter to send · Shift+Enter for a new line</span>
+            <div className="mt-2 flex items-center justify-between gap-3 px-1 text-[11px] text-zinc-600">
+              <span className="flex items-center gap-1.5">
+                <kbd className="rounded-md border border-white/10 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">Enter</kbd>
+                send
+                <kbd className="rounded-md border border-white/10 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">Shift + Enter</kbd>
+                new line
+              </span>
               <span className="truncate">
                 {provider ? `${provider}${model ? ` · ${model}` : ""}` : "Using the default provider"}
               </span>
