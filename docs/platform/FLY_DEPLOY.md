@@ -278,6 +278,40 @@ is present on the API app for the release command only; the app runtime never
 reads it. For high-sensitivity deployments, run migrations from a separate
 pipeline or secret scope instead.
 
+## Deploying the web app on Vercel (outside Fly)
+
+The web (`apps/web`) is a plain Next.js 15 standalone app with no server-side
+file-system access, so it deploys cleanly to Vercel (Hobby plan is free for
+personal/non-commercial use; Pro is required for commercial use). This frees
+the remaining machine slot, but does **not** remove the API dependency: the API
+still runs on `telvyn-api` on Fly and needs to be up (Fly trial stops machines
+after ~5 minutes without a payment method — see below).
+
+Steps:
+
+1. Import `crastatelvin/Telvyn-Hybrid-AI` into Vercel, framework preset Next.js,
+   root directory `apps/web`, build command `npm run build`, install command
+   `npm ci`.
+2. Set one build-and-runtime environment variable:
+   `API_INTERNAL_URL=https://telvyn-api.fly.dev`
+   The `next.config.mjs` rewrite sends `/api/*` server-side to that URL, so
+   browsers stay same-origin on the Vercel domain and cookies remain
+   first-party (`SameSite=Lax` works). No CORS change is needed.
+3. Deploy on the `feat/production-platform` branch. Open the Vercel URL and
+   verify `/login` returns 200 and document uploads work end to end.
+
+Caveats:
+
+- Uploads pass through Vercel's proxy. Files larger than a few megabytes may
+  hit proxy limits; test a multi-megabyte Markdown/PDF upload after deploying.
+- If you ever call the API directly from the browser (bypassing the proxy), add
+  the Vercel deployment URL to `TELVYN_WEB_ORIGIN` on `telvyn-api` and switch
+  the API cookies to `SameSite=None; Secure` — note third-party cookies are
+  blocked by Safari/Chrome, so the same-origin proxy is the safer choice.
+- The Fly web build reads `API_INTERNAL_URL` at build time; the web Dockerfile
+  accepts `--build-arg API_INTERNAL_URL=...` (defaults to localhost), so a
+  later Fly web deploy would pass `--build-arg API_INTERNAL_URL=http://telvyn-api.internal:8000`.
+
 ## Trial, machine limits, and payment method
 
 Fly's free trial allows three machines organization-wide, including stopped
