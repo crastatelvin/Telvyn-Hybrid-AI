@@ -110,6 +110,7 @@ class ChatRequest(BaseModel):
     content: str = Field(min_length=1, max_length=32000)
     provider: str | None = Field(default=None, max_length=40)
     model: str | None = Field(default=None, max_length=160)
+    use_knowledge: bool = True
 
     @field_validator("content")
     @classmethod

@@ -54,6 +54,7 @@ async def send_message(
         provider_name=payload.provider,
         model_name=payload.model,
         user_content=payload.content,
+        use_knowledge=payload.use_knowledge,
     )
 
     user_message = Message(
