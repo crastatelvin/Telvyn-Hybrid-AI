@@ -1,7 +1,7 @@
 #!/bin/sh
-# Refresh signatures, then run clamd in the foreground. Used by the Fly API
-# app's `clamav` process group; the Compose stack uses the separate clamav
-# service and never runs this script.
+# Refresh signatures, then run clamd in the foreground. Started by
+# docker/supervise.sh on the Fly API machine; the Compose stack uses a
+# separate clamav service and never runs this script.
 set -eu
 
 CLAMD="$(command -v clamd || echo /usr/sbin/clamd)"

@@ -8,12 +8,10 @@ primary_region = "sin"
   dockerfile = "Dockerfile"
 
 [processes]
-  app = "uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips '*'"
-  worker = "arq app.workers.settings.WorkerSettings"
-  # Embedded clamd on loopback; the API scans uploads/URL fetches with it.
-  # Signatures are refreshed at start and every 6 hours; uploads fail closed
-  # (503) until clamd is ready.
-  clamav = "/app/docker/run-clamd.sh"
+  # The supervisor runs uvicorn, the Arq worker, and embedded clamd on one
+  # machine. Fly would otherwise give each process group its own machine,
+  # which exceeds the free-trial machine limit.
+  app = "/app/docker/supervise.sh"
 
 [deploy]
   # Runs once per release with app secrets available. /app/release.sh migrates
@@ -47,17 +45,14 @@ primary_region = "sin"
   TELVYN_EMBEDDING_PROVIDER = "ollama"
   TELVYN_EMBEDDING_FALLBACK = "hash"
   TELVYN_RATE_LIMIT_BACKEND = "redis"
-  # ClamAV runs as an embedded process in the app VM (see [processes].clamav).
+  # The supervisor starts clamd alongside uvicorn and the worker. ClamAV runs
+  # on loopback; uploads fail closed (503) until it is ready.
   TELVYN_MALWARE_SCANNER = "clamav"
   TELVYN_CLAMAV_HOST = "127.0.0.1"
   TELVYN_CLAMAV_PORT = "3310"
 
 [[vm]]
-  processes = ["app", "clamav"]
+  # One machine for the API, worker, and clamd (see docker/supervise.sh).
+  processes = ["app"]
   size = "shared-cpu-1x"
   memory = "1gb"
-
-[[vm]]
-  processes = ["worker"]
-  size = "shared-cpu-1x"
-  memory = "512mb"

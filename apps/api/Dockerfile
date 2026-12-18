@@ -28,8 +28,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /var/lib/clamav /app/docker \
     && chown -R telvyn:telvyn /var/lib/clamav
-COPY docker/clamd.conf docker/freshclam.conf docker/run-clamd.sh /app/docker/
-RUN chmod +x /app/docker/run-clamd.sh && chown -R telvyn:telvyn /app/docker
+COPY docker/clamd.conf docker/freshclam.conf docker/run-clamd.sh docker/supervise.sh /app/docker/
+RUN chmod +x /app/docker/run-clamd.sh /app/docker/supervise.sh && chown -R telvyn:telvyn /app/docker
 
 USER telvyn
 
