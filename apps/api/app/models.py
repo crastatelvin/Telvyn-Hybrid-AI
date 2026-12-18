@@ -351,3 +351,10 @@ from app.services.agents.models import (  # noqa: E402,F401
     AgentTool,
     AgentToolInvocation,
 )
+
+# Import graph models to register them with Base.metadata
+from app.services.graph.models import (  # noqa: E402,F401
+    GraphEdge,
+    GraphEntity,
+    GraphExtractionRun,
+)
