@@ -5,15 +5,16 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, Request, Response
+from sqlalchemy import delete, func, select
 
 from app.deps import ContextDep, SessionDep, require_csrf
-from app.errors import ConflictError, ForbiddenError, NotFoundError
-from app.models import Conversation, Workspace
+from app.errors import ConflictError, NotFoundError
+from app.models import Workspace
 from app.schemas import WorkspaceCreate, WorkspaceOut, WorkspaceUpdate
 from app.security import unique_slug
 from app.services.audit import record_audit
+from app.services.data_lifecycle import remove_workspace_objects
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 
@@ -103,12 +104,13 @@ async def update_workspace(
 @router.delete("/{workspace_id}", status_code=204)
 async def delete_workspace(
     workspace_id: uuid.UUID,
+    request: Request,
     context: ContextDep,
     session: SessionDep,
     _csrf: Annotated[None, Depends(require_csrf)],
 ) -> Response:
     context.require_role("owner", "admin")
-    workspace = await get_workspace(session, context.org.id, workspace_id)
+    await get_workspace(session, context.org.id, workspace_id)
     count = (
         await session.execute(
             select(func.count()).select_from(Workspace).where(Workspace.org_id == context.org.id)
@@ -116,16 +118,15 @@ async def delete_workspace(
     ).scalar_one()
     if count <= 1:
         raise ConflictError("Keep at least one workspace in the organization.")
-    conversation_count = (
-        await session.execute(
-            select(func.count())
-            .select_from(Conversation)
-            .where(Conversation.workspace_id == workspace.id)
-        )
-    ).scalar_one()
-    if conversation_count:
-        raise ForbiddenError("Delete the conversations in this workspace before deleting it.")
-    await session.delete(workspace)
+    removed_objects = await remove_workspace_objects(
+        request.app.state.sessionmaker,
+        request.app.state.storage,
+        org_id=context.org.id,
+        workspace_id=workspace_id,
+    )
+    await session.execute(
+        delete(Workspace).where(Workspace.id == workspace_id, Workspace.org_id == context.org.id)
+    )
     record_audit(
         session,
         action="workspace.delete",
@@ -133,6 +134,7 @@ async def delete_workspace(
         actor_id=context.user.id,
         target_type="workspace",
         target_id=str(workspace_id),
+        meta={"objects_removed": removed_objects},
     )
     await session.commit()
     return Response(status_code=204)

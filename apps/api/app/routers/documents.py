@@ -8,8 +8,10 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
+from starlette.background import BackgroundTask
 
 from app.deps import ContextDep, SessionDep, require_csrf
 from app.errors import AppError, NotFoundError
@@ -25,6 +27,7 @@ from app.schemas import (
     UrlIngestRequest,
 )
 from app.services.audit import record_audit
+from app.services.data_lifecycle import build_workspace_export, check_upload_quota
 from app.services.rag.embeddings import build_embedder
 from app.services.rag.fetch import fetch_url
 from app.services.rag.ingest import (
@@ -38,6 +41,7 @@ from app.services.rag.ingest import (
 from app.services.rag.parsers import is_supported_document
 from app.services.rag.rerank import build_reranker
 from app.services.rag.retrieval import retrieve
+from app.services.security.malware import scan_or_raise
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +164,33 @@ async def list_documents(
     return [await _to_out(session, document) for document in documents]
 
 
+def _remove_temp_export(path: Path) -> None:
+    path.unlink(missing_ok=True)
+
+
+@router.get("/workspaces/{workspace_id}/export")
+async def export_workspace(
+    workspace_id: uuid.UUID,
+    request: Request,
+    context: ContextDep,
+    session: SessionDep,
+):
+    """Export a workspace's documents and conversations as a zip archive."""
+    context.require_role("owner", "admin")
+    workspace = await get_workspace(session, context.org.id, workspace_id)
+    path, _manifest = await build_workspace_export(
+        request.app.state.sessionmaker,
+        request.app.state.storage,
+        org_id=context.org.id,
+        workspace_id=workspace_id,
+    )
+    return FileResponse(
+        path,
+        filename=f"telvyn-{workspace.slug}.zip",
+        background=BackgroundTask(_remove_temp_export, path),
+    )
+
+
 @router.post("/workspaces/{workspace_id}/documents", response_model=DocumentOut, status_code=201)
 async def upload_document(
     workspace_id: uuid.UUID,
@@ -185,6 +216,14 @@ async def upload_document(
             "Unsupported file type. Upload PDF, DOCX, HTML, Markdown, text, or code files.",
         )
     document_title = (title or "").strip() or Path(filename).stem or "Untitled document"
+    await check_upload_quota(
+        request.app.state.sessionmaker,
+        org_id=context.org.id,
+        workspace_id=workspace.id,
+        settings=settings,
+        data=data,
+    )
+    await scan_or_raise(settings, data, filename)
     created = await create_document(
         request.app.state.sessionmaker,
         request.app.state.storage,
@@ -238,6 +277,14 @@ async def ingest_url(
     else:
         fetched_name = filename
     document_title = (payload.title or "").strip() or fetched.title or Path(fetched.final_url).path
+    await check_upload_quota(
+        request.app.state.sessionmaker,
+        org_id=context.org.id,
+        workspace_id=workspace.id,
+        settings=settings,
+        data=fetched.data,
+    )
+    await scan_or_raise(settings, fetched.data, fetched_name)
     created = await create_document(
         request.app.state.sessionmaker,
         request.app.state.storage,

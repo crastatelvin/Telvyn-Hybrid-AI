@@ -111,7 +111,11 @@ async def create_document(
             await session.flush()
             version_number = 1
         else:
-            document = existing
+            # Re-query in this session: `existing` was loaded in the previous
+            # session and is detached after that session closed.
+            document = await session.get(Document, existing.id)
+            if document is None:  # pragma: no cover - deleted concurrently
+                raise NotFoundError("Document not found.")
             max_version = (
                 await session.execute(
                     select(func.max(DocumentVersion.version)).where(

@@ -13,7 +13,7 @@ from sqlalchemy import delete
 
 from app.config import Settings
 from app.db import create_engine, create_sessionmaker, utcnow
-from app.models import UserSession
+from app.models import AuditLog, UserSession
 from app.services.rag.embeddings import get_embedder
 from app.services.rag.ingest import process_version
 from app.services.rag.storage import get_storage
@@ -38,6 +38,21 @@ async def cleanup_sessions(ctx: dict[str, Any]) -> int:
         await session.commit()
         removed = result.rowcount or 0
     logger.info("session cleanup removed %s rows", removed)
+    return removed
+
+
+async def purge_expired(ctx: dict[str, Any]) -> dict[str, int]:
+    """Retention job: delete audit logs past the configured retention window."""
+    settings = ctx["settings"]
+    sessionmaker = ctx["sessionmaker"]
+    removed = {"audit_logs": 0}
+    if settings.audit_retention_days > 0:
+        cutoff = utcnow() - timedelta(days=settings.audit_retention_days)
+        async with sessionmaker() as session:
+            result = await session.execute(delete(AuditLog).where(AuditLog.created_at < cutoff))
+            await session.commit()
+            removed["audit_logs"] = result.rowcount or 0
+    logger.info("retention purge removed %s", removed)
     return removed
 
 
@@ -75,8 +90,11 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 
 
 class WorkerSettings:
-    functions = [heartbeat, cleanup_sessions, ingest_document]
-    cron_jobs = [cron(cleanup_sessions, minute=17, run_at_startup=True, unique=True)]
+    functions = [heartbeat, cleanup_sessions, ingest_document, purge_expired]
+    cron_jobs = [
+        cron(cleanup_sessions, minute=17, run_at_startup=True, unique=True),
+        cron(purge_expired, hour=3, minute=15, unique=True),
+    ]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = RedisSettings.from_dsn(Settings().redis_url)

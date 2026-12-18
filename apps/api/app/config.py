@@ -73,6 +73,16 @@ class Settings(BaseSettings):
 
     max_upload_mb: int = Field(25, alias="TELVYN_MAX_UPLOAD_MB")
 
+    # Upload safety and quotas. Malware scanning is fail-closed when enabled:
+    # if the scanner is unavailable, the upload is rejected rather than stored.
+    malware_scanner: str = Field("none", alias="TELVYN_MALWARE_SCANNER")
+    clamav_host: str = Field("127.0.0.1", alias="TELVYN_CLAMAV_HOST")
+    clamav_port: int = Field(3310, alias="TELVYN_CLAMAV_PORT")
+    clamav_timeout_seconds: float = Field(15.0, alias="TELVYN_CLAMAV_TIMEOUT_SECONDS")
+    max_documents_per_workspace: int = Field(1000, alias="TELVYN_MAX_DOCUMENTS_PER_WORKSPACE")
+    max_workspace_storage_mb: int = Field(5120, alias="TELVYN_MAX_WORKSPACE_STORAGE_MB")
+    audit_retention_days: int = Field(365, alias="TELVYN_AUDIT_RETENTION_DAYS")
+
     # Object storage: S3-compatible (SeaweedFS in the compose stack). The
     # "auto" backend uses S3 when credentials are set, otherwise local disk.
     storage_backend: str = Field("auto", alias="TELVYN_STORAGE_BACKEND")
@@ -129,6 +139,28 @@ class Settings(BaseSettings):
             raise ValueError(f"log level must be one of {sorted(allowed)}")
         return upper
 
+    @field_validator("malware_scanner")
+    @classmethod
+    def validate_malware_scanner(cls, value: str) -> str:
+        scanner = value.strip().lower()
+        if scanner not in {"none", "clamav"}:
+            raise ValueError("TELVYN_MALWARE_SCANNER must be 'none' or 'clamav'")
+        return scanner
+
+    @field_validator("max_documents_per_workspace", "max_workspace_storage_mb")
+    @classmethod
+    def validate_positive_quotas(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("workspace quotas must be greater than zero")
+        return value
+
+    @field_validator("audit_retention_days")
+    @classmethod
+    def validate_non_negative_retention(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("TELVYN_AUDIT_RETENTION_DAYS cannot be negative (0 keeps forever)")
+        return value
+
     @model_validator(mode="after")
     def validate_production(self) -> Settings:
         if self.env.lower() in {"production", "prod"}:
@@ -145,6 +177,10 @@ class Settings(BaseSettings):
                     problems.append(f"{name} still contains an example value")
             if self.storage_backend.lower() == "local":
                 problems.append("TELVYN_STORAGE_BACKEND must not be local in production; configure S3")
+            if self.malware_scanner != "clamav":
+                problems.append(
+                    "TELVYN_MALWARE_SCANNER must be 'clamav' in production; unscanned uploads are not accepted"
+                )
             if problems:
                 raise ValueError("; ".join(problems))
         return self

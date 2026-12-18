@@ -12,6 +12,7 @@ This guide describes a **zero-paid-service** deployment. Everything runs on open
 | Graph | Neo4j Community (optional) or Apache AGE |
 | Cache/queue | Redis (self-hosted) |
 | Object storage | SeaweedFS (S3-compatible, self-hosted) |
+| Malware scanning | ClamAV (self-hosted; required in production, optional `none` for dev) |
 | Web search | SearXNG (self-hosted) |
 | Embeddings | Local sentence-transformers / Ollama |
 | LLM | Ollama local models, or BYOK free-tier keys |
@@ -42,7 +43,11 @@ The software stack is free. Hardware, electricity, internet, and an optional dom
 
 Use the default services without the optional `graph` or `local-llm` profiles:
 
-- web, api, worker, postgres, redis, seaweedfs, searxng, caddy.
+- web, api, worker, postgres, redis, seaweedfs, searxng, clamav, caddy.
+- ClamAV needs roughly 1 GB RAM for signatures and scans; on a 1–2 GB VM,
+  run it on a separate host/container or accept that production uploads are
+  rejected until it is available (the API fails closed). Development-only
+  deployments may set `TELVYN_MALWARE_SCANNER=none`.
 - Do not run Ollama locally; use BYOK free-tier APIs or a remote Ollama host.
 - Use a swap file.
 
@@ -203,6 +208,8 @@ Keep the previous image tags for rollback.
 | 401 after login | cookie domain/secure, same-origin proxy, session expiry |
 | Provider validation fails | key, base URL, outbound network, provider status |
 | Uploads fail | SeaweedFS health, bucket, size limits, disk |
+| Uploads rejected as malware | ClamAV verdict; verify the file, then rescan after cleaning |
+| `malware_scanner_unavailable` | ClamAV container health, `clamdscan --ping`, network/DNS to `clamav:3310` |
 | Search returns nothing | SearXNG health, JSON format enabled, rate limits |
 | Ollama slow/OOM | model size, RAM, concurrency; use a smaller model |
 | Graph profile OOM | disable graph, use AGE, increase swap/RAM |
