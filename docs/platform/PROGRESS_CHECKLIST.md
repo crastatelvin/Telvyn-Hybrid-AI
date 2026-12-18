@@ -121,7 +121,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 
 ## Phase 5 — Hardening and operations
 
-- [x] Postgres RLS policies on all tenant tables (per-transaction SET LOCAL; policies on every org_id table, orgs, and memberships; registration/maintenance use a separate system scope request input cannot select; the runtime role must be non-superuser and non-owner)
+- [x] Postgres RLS policies on all tenant tables (per-transaction SET LOCAL; policies on every org_id table, orgs, and memberships; registration/maintenance use a separate system scope request input cannot select; the runtime role must be non-superuser and non-owner). The RLS system flag is set inside Alembic's transaction; setting it before began a separate transaction that rolled back, so migrations reported success while leaving zero tables
 - [x] Runtime-role separation and provisioning (`MIGRATION_DATABASE_URL` owner vs `DATABASE_URL` limited `telvyn_app`; release command `alembic upgrade head && python -m app.cli.provision_runtime_role`; provisioning creates/alters the role with NOSUPERUSER/NOCREATEDB/NOCREATEROLE/NOBYPASSRLS, grants DML/sequences and default privileges, refuses shared-owner/different-target/non-Postgres, and verifies ownership privileges; deploy script splits the MPG URL, generates the runtime password, imports both secrets, and rotates the runtime password on re-run; CI `rls` job creates the role without grants, migrates as the owner through `MIGRATION_DATABASE_URL`, provisions, then runs RLS as the limited role)
 - [x] Virus scanning for uploads (ClamAV via INSTREAM; fail-closed when enabled; required in production; optional `none` for dev)
 - [x] Redis-backed distributed rate limits (existing backend) and per-workspace quotas (document count + storage, enforced before storage)
@@ -151,7 +151,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Check | Result |
 |---|---|
 | Python syntax/compile | passed (`compileall app tests migrations`) |
-| API test suite | passed (147 passed, 1 skipped, Python 3.14.10, SQLite fixtures; incl. RAG, provider-gateway, BYOK embedding/rerank, agent runtime, sandbox, hardening, runtime-role provisioning guardrails, and observability suites). Neo4j driver aligned to the pinned 5.26.0 and the full suite re-run green |
+| API test suite | passed (147 passed, 1 skipped, Python 3.14.10, SQLite fixtures; incl. RAG, provider-gateway, BYOK embedding/rerank, agent runtime, sandbox, hardening, runtime-role provisioning guardrails, and observability suites; pypdf 6.21.4 and cryptography 50.0.2). Neo4j driver aligned to the pinned 5.26.0 and the full suite re-run green |
 | Hardening tests | passed (15 tests: ClamAV clean/detection/unavailable, document+storage quotas, dedupe bypass, export contents, workspace deletion + object cleanup, retention purge, DNS-pinned egress incl. per-hop redirect revalidation, and code-sandbox isolation) |
 | Backup verifier | tested (synthetic valid archive passes; invalid dump magic rejected with exit 1); no live Postgres/age in this workspace, so the full restore drill remains outstanding |
 | API lint | passed (`ruff check app tests migrations`) |
@@ -159,12 +159,13 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Web typecheck | passed (`tsc --noEmit`) |
 | Web production build | passed (Next.js 15.5.31, 8 routes incl. premium landing `/` and `/documents`; lint + typecheck clean) |
 | Alembic round-trip (SQLite) | passed (upgrade → downgrade → upgrade, incl. RAG migration; `alembic check` clean) |
-| Alembic round-trip (Postgres) | passed (upgrade → downgrade base → upgrade with the RLS migration; 19 forced-RLS tables, 22 policies) |
-| PostgreSQL RLS | passed against local Postgres 18 with a non-superuser, non-owner app role: cross-tenant insert rejected, cross-tenant update/delete affect 0 rows, no-tenant reads return 0 rows, API cross-tenant reads 404, and registration works under the system scope. CI job `rls` runs the same split (role without grants → owner migration via `MIGRATION_DATABASE_URL` → provisioning → RLS tests); the SQLite suite skips it |
+| Alembic round-trip (Postgres) | passed (upgrade → downgrade base → upgrade with the RLS migration; 19 forced-RLS tables, 22 policies); re-verified after the transaction fix on a fresh database (22 tables persist) |
+| PostgreSQL RLS | passed against local Postgres 18 with a non-superuser, non-owner app role: cross-tenant insert rejected, cross-tenant update/delete affect 0 rows, no-tenant reads return 0 rows, API cross-tenant reads 404, and registration works under the system scope. The split sequence was reproduced locally (role created without grants → owner migration via `MIGRATION_DATABASE_URL` → provisioning → RLS pass) and the CI `rls` job runs it; the SQLite suite skips it |
 | RAG live paths (SeaweedFS/Ollama/Postgres FTS) | implemented; not exercised here (no Docker/Postgres/Ollama in this workspace) |
 | Compose YAML parse | passed (`yaml.safe_load`; Docker not available) |
 | Docker Compose config/boot | not run (Docker unavailable in this workspace) |
-| PostgreSQL migration round-trip | configured in CI; not run locally |
+| PostgreSQL migration round-trip | passed locally on a fresh database (upgrade → downgrade base → upgrade; 22 tables) and runs in CI; the split-role sequence (role without grants → owner migration → provisioning → RLS) is reproduced in the `rls` job |
+| Dependency and vulnerability scans | CI runs pip-audit (runtime dependencies only), `npm audit --omit=dev`, and Trivy fs. pypdf 6.21.4, cryptography 50.0.2, and a postcss 8.5.35 override clear the previously failing runtime advisories; local API suite, web lint/typecheck/build, and `npm audit` are green |
 | Live third-party providers | not run (requires user BYOK keys) |
 | Browser E2E (Playwright) | not run |
 
