@@ -31,7 +31,7 @@ config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 
 def run_migrations_offline() -> None:
     context.configure(
-        url=settings.database_url,
+        url=database_url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -43,18 +43,18 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection) -> None:
-    # Migrations run as the owner/admin and may need to touch rows that RLS
-    # would otherwise hide. The system flag is scoped to this trusted process,
-    # never to request-scoped application connections.
-    if connection.dialect.name == "postgresql":
-        connection.execute(text("SET telvyn.system = 'on'"))
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
         compare_type=True,
         compare_server_default=True,
     )
+    # The system flag is scoped to this trusted migration connection, never to
+    # request-scoped application connections. It must be set inside Alembic's
+    # transaction so the migration transaction is committed as a unit.
     with context.begin_transaction():
+        if connection.dialect.name == "postgresql":
+            connection.execute(text("SET telvyn.system = 'on'"))
         context.run_migrations()
 
 
