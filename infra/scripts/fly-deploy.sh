@@ -242,10 +242,12 @@ else
 fi
 
 echo "==> deploying API (+ worker process group)"
-(cd apps/api && "$FLY_BIN" deploy -a "$API_APP" --remote-only)
+# The free trial is capped at 3 machines total; HA needs a payment method.
+# Set FLY_HA=true on accounts that allow it.
+(cd apps/api && "$FLY_BIN" deploy -a "$API_APP" --remote-only --ha="${FLY_HA:-false}")
 
 echo "==> deploying web"
-(cd apps/web && "$FLY_BIN" deploy -a "$WEB_APP" --remote-only)
+(cd apps/web && "$FLY_BIN" deploy -a "$WEB_APP" --remote-only --ha="${FLY_HA:-false}")
 
 echo "==> verifying"
 curl -fsS "https://$API_APP.fly.dev/api/v1/health" && echo " api health ok"
