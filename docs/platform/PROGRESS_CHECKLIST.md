@@ -40,8 +40,8 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 - [x] Workspace CRUD with role checks
 - [x] Conversation CRUD with auto-title support
 - [x] Message persistence and paginated conversation load
-- [x] Provider catalog (Ollama, OpenAI, Anthropic, Gemini, Groq, OpenRouter, Mistral, DeepSeek, xAI, Together, Fireworks, Perplexity, custom OpenAI-compatible)
-- [x] Provider adapters with real streaming: OpenAI-compatible, Anthropic, Gemini, Ollama
+- [x] Provider catalog (Ollama, LM Studio and llama.cpp locals; OpenAI, Anthropic, Gemini, Cohere, Azure OpenAI, AWS Bedrock; Groq, OpenRouter, Mistral, DeepSeek, xAI, Together, Fireworks, Perplexity, Cerebras, SambaNova, Hyperbolic, Novita, SiliconFlow, Hugging Face, Replicate, custom OpenAI-compatible; Voyage/Jina for embeddings/rerank)
+- [x] Provider adapters with real streaming: OpenAI-compatible, Anthropic, Gemini, Ollama, Azure OpenAI, Cohere, AWS Bedrock (boto3)
 - [x] AES-256-GCM envelope encryption for BYOK keys
 - [x] Key validation against the provider before save
 - [x] Masked key hints only in API responses
@@ -77,7 +77,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 - [x] Provider key encryption-at-rest inspection
 - [x] Chat streaming with a fake provider
 - [x] Health endpoint
-- [x] Full suite executed on Python 3.14 in this workspace (47 passed, incl. RAG suites)
+- [x] Full suite executed on Python 3.14 in this workspace (75 passed, incl. RAG + provider-gateway suites)
 - [ ] PostgreSQL integration suite for the full API test set (the CI migration job currently verifies schema round-trips only)
 
 ## Phase 2 — RAG v2
@@ -86,9 +86,9 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 - [x] PDF/DOCX/MD/TXT/HTML/code parsers
 - [x] SHA-256 dedupe and document versioning
 - [x] Structure-aware chunking with heading paths
-- [~] Local embeddings and pgvector index — Ollama `nomic-embed-text` (768d) default with labelled lexical-hash fallback; pgvector HNSW index in migration. Live Ollama run not verified here; sentence-transformers not bundled
+- [~] Local + BYOK embeddings and pgvector index — Ollama `nomic-embed-text` default, BYOK providers (OpenAI, Azure, Gemini, Cohere, Voyage, Jina, Mistral) with dimension fitting, labelled lexical-hash fallback; pgvector HNSW index in migration. Live provider calls not verified here; sentence-transformers not bundled
 - [~] Postgres full-text search — GIN index + `ts_rank`/`websearch_to_tsquery` implemented; Python lexical fallback on SQLite. Postgres query path not exercised in this workspace (CI migration job creates the indexes)
-- [~] Reciprocal Rank Fusion + rerank — RRF implemented with a lexical reranker; a cross-encoder model provider is not bundled
+- [~] Reciprocal Rank Fusion + rerank — RRF with local lexical reranker plus BYOK cross-encoder rerankers (Cohere, Voyage, Jina) with automatic lexical fallback; a bundled local cross-encoder model is not included
 - [x] Citations in API and UI with source cards
 - [x] Incremental reindex and deletion propagation
 - [x] Document manager UI (`/documents`: upload, URL ingest, search tester, reindex/delete)
@@ -149,7 +149,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Check | Result |
 |---|---|
 | Python syntax/compile | passed (`compileall app tests migrations`) |
-| API test suite | passed (47 tests, Python 3.14.10, SQLite fixtures; incl. RAG unit/document/golden/chat suites) |
+| API test suite | passed (75 tests, Python 3.14.10, SQLite fixtures; incl. RAG, provider-gateway, BYOK embedding/rerank suites) |
 | API lint | passed (`ruff check app tests migrations`) |
 | Web lint | passed (`next lint`) |
 | Web typecheck | passed (`tsc --noEmit`) |

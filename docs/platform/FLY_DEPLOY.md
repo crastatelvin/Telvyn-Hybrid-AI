@@ -73,6 +73,9 @@ Then open `https://telvyn-web.fly.dev`, register the first account (owner of a
 new org), and add provider keys under **Settings → Providers**. There is no
 local Ollama on Fly by default: chat/embeddings fall back to BYOK keys or the
 labelled lexical-hash embedding fallback (`TELVYN_EMBEDDING_FALLBACK=hash`).
+BYOK embeddings/rerankers (OpenAI, Azure, Gemini, Cohere, Voyage, Jina,
+Mistral) can be enabled on Fly by adding those keys in the UI and setting the
+`TELVYN_EMBEDDING_PROVIDER` / `TELVYN_RERANK_PROVIDER` secrets accordingly.
 For fully local models, keep using the Compose/Kiri stack with the
 `local-llm` profile.
 

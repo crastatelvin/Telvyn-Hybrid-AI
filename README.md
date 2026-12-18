@@ -35,10 +35,10 @@ explicit about what is real: [`docs/platform/PROGRESS_CHECKLIST.md`](docs/platfo
 | Area | Implemented |
 |---|---|
 | **Accounts and tenancy** | Local Argon2id auth, opaque sessions stored as hashes, organizations, workspaces, owner/admin/member/viewer roles, organization-scoped authorization with cross-tenant denial tests |
-| **BYOK providers** | Ollama, OpenAI, Anthropic, Gemini, Groq, OpenRouter, Mistral, DeepSeek, xAI, Together, Fireworks, Perplexity, and custom OpenAI-compatible endpoints |
+| **BYOK providers** | 20+ chat providers, all BYOK: OpenAI-compatible vendors (OpenAI, Groq, OpenRouter, Mistral, DeepSeek, xAI, Together, Fireworks, Perplexity, Cerebras, SambaNova, Hyperbolic, Novita, SiliconFlow, Hugging Face, Replicate, custom gateways), native Anthropic / Gemini / Cohere, Azure OpenAI, AWS Bedrock, and no-key local servers (Ollama, LM Studio, llama.cpp) |
 | **Credential custody** | Real provider validation before save, AES-256-GCM envelope encryption, tenant/provider binding as associated data, masked hints only, no plaintext in API responses or logs |
 | **Chat** | Server-sent event streaming, cancellation, provider-reported usage, estimated tokens labelled as estimated, failed turns discarded instead of persisted, durable conversation history |
-| **Knowledge (RAG)** | File/URL ingestion to SeaweedFS S3, PDF/DOCX/HTML/text/code parsing, secret scanning and redaction, heading-aware chunking, SHA-256 dedupe and versioning, local/Ollama embeddings with pgvector, Postgres full-text search, reciprocal rank fusion + rerank, cited answers with source cards, document manager UI, golden-set retrieval tests |
+| **Knowledge (RAG)** | File/URL ingestion to SeaweedFS S3, PDF/DOCX/HTML/text/code parsing, secret scanning and redaction, heading-aware chunking, SHA-256 dedupe and versioning, local/Ollama or BYOK embeddings (OpenAI, Azure, Gemini, Cohere, Voyage, Jina, Mistral) with pgvector, Postgres full-text search, reciprocal rank fusion + lexical/BYOK reranking (Cohere, Voyage, Jina), cited answers with source cards, document manager UI, golden-set retrieval tests |
 | **Operations** | JSON request logs with request IDs and redaction, Prometheus metrics, health/readiness checks, audit events, Redis rate limiting with a bounded memory fallback |
 | **Web** | Login/register, workspace and conversation navigation, streaming markdown chat with a knowledge toggle and source cards, document manager, provider key management, usage dashboard, admin audit log, responsive layout and keyboard focus states |
 | **Deployment** | Docker Compose stack, Caddy reverse proxy with SSE-safe routing, Alembic migrations, secret generation, backup/restore/health scripts, GitHub Actions CI |
@@ -166,7 +166,7 @@ open a public issue.
 ## Tests and verification
 
 ```bash
-make test-api      # 47 tests
+make test-api      # 75 tests
 make lint-api      # Ruff
 make web-lint
 make web-typecheck
@@ -177,7 +177,8 @@ make check         # all of the above
 The API suite covers crypto round-trips and tamper detection, password hashing,
 registration/login/logout, weak-password and duplicate-email rejection, CSRF,
 cross-tenant denial, credential encryption at rest, provider validation, chat
-streaming and failure cleanup, usage aggregation, health/audit endpoints, and
+streaming and failure cleanup, provider gateway adapters (Azure, Cohere,
+Bedrock) and BYOK embeddings/rerankers, usage aggregation, health/audit endpoints, and
 RAG: parsers/chunking/scanning units, upload→index→search, dedupe, reindex and
 delete propagation, chat citations, and a golden-set retrieval subset.
 CI additionally runs an Alembic upgrade → downgrade → upgrade round-trip

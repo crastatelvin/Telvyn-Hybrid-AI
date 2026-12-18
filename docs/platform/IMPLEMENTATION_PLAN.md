@@ -282,11 +282,10 @@ Every adapter implements capabilities it supports; unsupported features return a
 
 | Tier | Providers | Adapter |
 |---|---|---|
-| Day 1 | Ollama, OpenAI, Anthropic, Google Gemini, Groq, OpenRouter | Native/OpenAI-compatible |
-| Day 1 embeddings | Ollama, local sentence-transformers, OpenAI, Gemini | Native/local |
-| Day 2 | Azure OpenAI, AWS Bedrock, Mistral, Cohere, xAI, DeepSeek, Together, Fireworks, Perplexity | Native/compatible |
-| Rerank | Local BGE, Cohere, Voyage, Jina | Native/local |
-| Search | SearXNG, Tavily, Brave, Serper, Exa | Native |
+| Chat (implemented) | Ollama, LM Studio, llama.cpp (no-key locals); OpenAI, Groq, OpenRouter, Mistral, DeepSeek, xAI, Together, Fireworks, Perplexity, Cerebras, SambaNova, Hyperbolic, Novita, SiliconFlow, Hugging Face, Replicate, custom gateways (OpenAI-compatible); Anthropic, Google Gemini, Cohere (native); Azure OpenAI (deployments API); AWS Bedrock (boto3 Converse) | Native/OpenAI-compatible |
+| Embeddings (implemented) | Ollama local; BYOK OpenAI, Azure, Gemini, Cohere, Voyage, Jina, Mistral; labelled lexical-hash offline fallback. Local sentence-transformers not bundled | Native/local/BYOK |
+| Rerank (implemented) | Local lexical reranker (default) + BYOK Cohere, Voyage, Jina cross-encoders with automatic lexical fallback | Native/local/BYOK |
+| Search | SearXNG (provisioned); Tavily, Brave, Serper, Exa planned with the agent runtime (Phase 3) | Native |
 
 ### Key lifecycle
 
