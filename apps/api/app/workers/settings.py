@@ -92,9 +92,7 @@ async def startup(ctx: dict[str, Any]) -> None:
     ctx["embedder"] = get_embedder(settings)
     from app.observability import setup_telemetry
 
-    ctx["otel_shutdown"] = setup_telemetry(
-        settings, service_name="telvyn-worker", engine=engine
-    )
+    ctx["otel_shutdown"] = setup_telemetry(settings, service_name="telvyn-worker", engine=engine)
     logger.info("worker started")
 
 
@@ -117,6 +115,12 @@ class WorkerSettings:
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = RedisSettings.from_dsn(Settings().redis_url)
+    # arq 0.28 defaults conn_timeout to 1s. Fly -> Upstash latency can exceed
+    # that (the /ready probe has measured ~2s), which would kill the worker on
+    # a transient slow connect. Allow longer connects and retries instead.
+    redis_settings.conn_timeout = 10
+    redis_settings.conn_retries = 5
+    redis_settings.retry_on_timeout = True
     max_jobs = 10
     job_timeout = 600
     keep_result = 3600
