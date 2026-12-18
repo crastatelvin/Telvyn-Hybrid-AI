@@ -55,6 +55,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 ### Web
 
 - [x] Next.js App Router + TypeScript + Tailwind
+- [x] Premium black design system (Framer Motion + Lucide): aurora landing hero, provider marquee, animated counters, glass surfaces, cursor-spotlight cards — applied to landing, login, chat, documents, providers, usage, and admin
 - [x] Login/register experience
 - [x] Authenticated chat shell with workspace and conversation navigation
 - [x] Streaming chat rendering with markdown and code blocks
@@ -153,7 +154,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | API lint | passed (`ruff check app tests migrations`) |
 | Web lint | passed (`next lint`) |
 | Web typecheck | passed (`tsc --noEmit`) |
-| Web production build | passed (Next.js 15.5.31, 8 routes incl. `/documents`) |
+| Web production build | passed (Next.js 15.5.31, 8 routes incl. premium landing `/` and `/documents`; lint + typecheck clean) |
 | Alembic round-trip (SQLite) | passed (upgrade → downgrade → upgrade, incl. RAG migration; `alembic check` clean) |
 | RAG live paths (SeaweedFS/Ollama/Postgres FTS) | implemented; not exercised here (no Docker/Postgres/Ollama in this workspace) |
 | Compose YAML parse | passed (`yaml.safe_load`; Docker not available) |
