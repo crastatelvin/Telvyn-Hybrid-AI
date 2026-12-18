@@ -97,7 +97,10 @@ class S3ObjectStorage:
                 aws_access_key_id=self.settings.s3_access_key or None,
                 aws_secret_access_key=self.settings.s3_secret_key or None,
                 region_name=self.settings.s3_region,
-                config=Config(signature_version="s3v4", addressing_style="path"),
+                config=Config(
+                    signature_version="s3v4",
+                    s3={"addressing_style": "path"},
+                ),
             )
         return self._client
 

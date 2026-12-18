@@ -11,7 +11,7 @@ from app.services.rag.chunking import chunk_parsed
 from app.services.rag.embeddings import HashEmbedder
 from app.services.rag.parsers import parse_document
 from app.services.rag.scanning import scan_and_redact
-from app.services.rag.storage import LocalObjectStorage
+from app.services.rag.storage import LocalObjectStorage, S3ObjectStorage
 
 
 def test_hash_embedder_is_deterministic_and_normalised() -> None:
@@ -104,6 +104,23 @@ def test_unsupported_type_is_rejected() -> None:
     with pytest.raises(AppError) as exc:
         parse_document(b"\x00\x01\x02", "archive.zip", "application/zip")
     assert exc.value.code == "unsupported_document_type"
+
+
+def test_s3_client_constructs_with_path_style_addressing(settings) -> None:
+    # Regression: addressing_style was previously passed to botocore.Config,
+    # which rejects it and raised TypeError on the first upload.
+    s3_settings = settings.model_copy(
+        update={
+            "s3_endpoint": "https://s3.example.com",
+            "s3_access_key": "access-key",
+            "s3_secret_key": "secret-key",
+            "s3_bucket": "telvyn",
+            "s3_region": "us-east-1",
+            "s3_use_ssl": True,
+        }
+    )
+    storage = S3ObjectStorage(s3_settings)
+    assert storage._boto_client() is not None
 
 
 async def test_local_storage_round_trip_and_key_safety(tmp_path) -> None:
