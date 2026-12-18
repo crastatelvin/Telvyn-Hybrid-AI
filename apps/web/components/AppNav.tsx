@@ -1,7 +1,7 @@
 "use client";
 
 import { motion } from "framer-motion";
-import { Activity, FileText, KeyRound, LogOut, MessageSquare, ShieldCheck } from "lucide-react";
+import { Activity, FileText, KeyRound, LogOut, MessageSquare, Share2, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, type ComponentType } from "react";
@@ -14,6 +14,7 @@ type NavLink = { href: string; label: string; icon: ComponentType<{ size?: numbe
 const links: NavLink[] = [
   { href: "/chat", label: "Chat", icon: MessageSquare },
   { href: "/documents", label: "Documents", icon: FileText },
+  { href: "/graph", label: "Graph", icon: Share2 },
   { href: "/settings/providers", label: "Providers", icon: KeyRound },
   { href: "/usage", label: "Usage", icon: Activity },
 ];

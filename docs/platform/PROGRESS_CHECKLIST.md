@@ -116,7 +116,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 - [x] Entity resolution and merge review (canonical keys, alias overlap, merges, review queue)
 - [x] Neo4j Community profile (AGE relational fallback; both behind GraphStore interface)
 - [x] Entity linking + neighborhood retrieval (query-term linking, 1-2 hop BFS, pathfinding)
-- [ ] Graph explorer UI with provenance
+- [x] Graph explorer UI with provenance (entity search, neighborhood, path, extraction runs, review counts)
 - [ ] Graph evaluation subset proving lift over hybrid baseline
 
 ## Phase 5 — Hardening and operations

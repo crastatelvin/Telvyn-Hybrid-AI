@@ -1,4 +1,25 @@
-import type { AuditPage, ChatMessage, Citation, ConversationDetail, ConversationSummary, Document, MeResponse, ProviderCatalogItem, ProviderCredential, ProviderOption, ProviderValidation, UsageSummary, Workspace } from "./types";
+import type {
+  AuditPage,
+  ChatMessage,
+  Citation,
+  ConversationDetail,
+  ConversationSummary,
+  Document,
+  ExtractResponse,
+  ExtractionRun,
+  GraphEdge,
+  GraphEntity,
+  GraphNeighborhood,
+  GraphPath,
+  GraphStats,
+  MeResponse,
+  ProviderCatalogItem,
+  ProviderCredential,
+  ProviderOption,
+  ProviderValidation,
+  UsageSummary,
+  Workspace,
+} from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
 
@@ -217,5 +238,36 @@ export const api = {
   searchDocuments: (workspaceId: string, query: string, limit = 6) =>
     apiFetch<{ query: string; results: Citation[] }>(`/workspaces/${workspaceId}/search`, {
       body: { query, limit },
+    }),
+  // Graph RAG
+  extractGraph: (documentId: string, opts: { text?: string; document_name?: string; use_structured_only?: boolean } = {}) =>
+    apiFetch<ExtractResponse>(`/graph/extract`, { body: { document_id: documentId, ...opts } }),
+  searchGraphEntities: (q: string, entityType?: string, limit = 25) =>
+    apiFetch<{ query: string; entities: GraphEntity[]; total: number }>(
+      `/graph/entities?q=${encodeURIComponent(q)}${entityType ? `&entity_type=${encodeURIComponent(entityType)}` : ""}&limit=${limit}`,
+    ),
+  getGraphEntity: (entityId: string) => apiFetch<{ entity: GraphEntity; edges_out: GraphEdge[]; edges_in: GraphEdge[] }>(`/graph/entities/${entityId}`),
+  getGraphNeighborhood: (seedIds: string[], maxDepth = 2, maxNodes = 200) =>
+    apiFetch<GraphNeighborhood>(
+      `/graph/neighborhood?seed_ids=${encodeURIComponent(seedIds.join(","))}&max_depth=${maxDepth}&max_nodes=${maxNodes}`,
+    ),
+  findGraphPath: (sourceId: string, targetId: string, maxDepth = 4) =>
+    apiFetch<{ found: boolean; path: GraphPath | null; source_entity_id: string; target_entity_id: string }>(
+      `/graph/path?source_entity_id=${encodeURIComponent(sourceId)}&target_entity_id=${encodeURIComponent(targetId)}&max_depth=${maxDepth}`,
+    ),
+  getGraphStats: () => apiFetch<{ stats: GraphStats; backend: string }>("/graph/stats"),
+  listGraphExtractionRuns: (documentId?: string, limit = 50) =>
+    apiFetch<ExtractionRun[]>(
+      `/graph/extract/runs${documentId ? `?document_id=${encodeURIComponent(documentId)}` : ""}&limit=${limit}`,
+    ),
+  decideGraphEdge: (edgeId: string, decision: "approved" | "rejected", reason?: string) =>
+    apiFetch<Record<string, unknown>>(`/graph/edges/${edgeId}`, {
+      method: "PATCH",
+      body: { decision, reason: reason ?? null },
+    }),
+  decideGraphEntity: (entityId: string, decision: "approved" | "rejected", reason?: string) =>
+    apiFetch<Record<string, unknown>>(`/graph/entities/${entityId}`, {
+      method: "PATCH",
+      body: { decision, reason: reason ?? null },
     }),
 };

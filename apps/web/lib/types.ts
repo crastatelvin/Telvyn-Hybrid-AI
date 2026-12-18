@@ -174,3 +174,79 @@ export type AuditPage = {
   limit: number;
   offset: number;
 };
+
+// ---------------------------------------------------------------------------
+// Graph RAG
+// ---------------------------------------------------------------------------
+
+export type GraphEntity = {
+  id: string;
+  name: string;
+  entity_type: string;
+  canonical_key: string;
+  confidence: string;
+  review_status: string;
+};
+
+export type GraphEdge = {
+  id: string;
+  source_entity_id: string;
+  target_entity_id: string;
+  edge_type: string;
+  confidence: string;
+  confidence_score: number;
+  review_status: string;
+  source_document_id: string | null;
+  source_chunk_id: string | null;
+  extractor: string;
+  attributes: Record<string, unknown>;
+};
+
+export type GraphNeighborhood = {
+  seeds: Array<{ id: string; name?: string }>;
+  nodes: GraphEntity[];
+  edges: GraphEdge[];
+  paths: Array<{ from: string; to: string; edge: string }>;
+  truncated: boolean;
+  context_text: string;
+};
+
+export type GraphPath = {
+  source_entity_id: string;
+  target_entity_id: string;
+  length: number;
+  hops: Array<Record<string, unknown>>;
+};
+
+export type GraphStats = {
+  entity_count: number;
+  edge_count: number;
+  entities_pending_review: number;
+  edges_pending_review: number;
+  stale_document_count: number;
+  extraction_failures: number;
+};
+
+export type ExtractResponse = {
+  run_id: string;
+  document_id: string;
+  entities_created: number;
+  edges_created: number;
+  edges_needing_review: number;
+  warnings: string[];
+  error: string | null;
+};
+
+export type ExtractionRun = {
+  id: string;
+  document_id: string;
+  document_version_id: string | null;
+  status: string;
+  backend: string;
+  entities_created: number;
+  edges_created: number;
+  edges_needing_review: number;
+  error: string | null;
+  created_at: string;
+  completed_at: string | null;
+};
