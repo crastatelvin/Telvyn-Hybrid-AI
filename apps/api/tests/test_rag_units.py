@@ -70,6 +70,36 @@ def test_docx_parser_extracts_text() -> None:
     assert any(section.heading_path == ["Deployment"] for section in parsed.sections)
 
 
+def _minimal_pdf(text: str) -> bytes:
+    content = f"BT /F1 24 Tf 72 720 Td ({text}) Tj ET".encode()
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+        b"/Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n" + content + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, obj in enumerate(objects, start=1):
+        offsets.append(len(pdf))
+        pdf += f"{number} 0 obj\n".encode() + obj + b"\nendobj\n"
+    xref_position = len(pdf)
+    pdf += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    for offset in offsets:
+        pdf += f"{offset:010d} 00000 n \n".encode()
+    pdf += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_position}\n%%EOF\n".encode()
+    return bytes(pdf)
+
+
+def test_pdf_parser_extracts_text() -> None:
+    parsed = parse_document(_minimal_pdf("Telvyn migration guide"), "guide.pdf", "application/pdf")
+    assert parsed.parser == "pypdf"
+    assert parsed.page_count == 1
+    assert "Telvyn migration guide" in parsed.sections[0].text
+
+
 def test_unsupported_type_is_rejected() -> None:
     with pytest.raises(AppError) as exc:
         parse_document(b"\x00\x01\x02", "archive.zip", "application/zip")

@@ -60,8 +60,13 @@ allow time for a fix before publishing details.
   by registration on the instance.
 - Rate limiting uses Redis when configured, with a bounded in-process fallback;
   there is no billing quota or per-tenant hard budget yet.
-- Uploads, RAG, the autonomous agent, and Graph RAG are not implemented in this
-  release. Do not assume their security controls exist.
+- Document uploads and RAG are implemented: files are size/type-checked,
+  stored in object storage, scanned so credential-like values are redacted
+  before indexing, and retrieved only within the caller's organization and
+  workspace. The autonomous agent and Graph RAG are not implemented yet; do
+  not assume their security controls exist.
+- URL ingestion re-validates every redirect hop against private/metadata
+  addresses, but DNS pinning/rebinding protection is Phase 5 work.
 - PostgreSQL RLS, sandboxed code execution, malware scanning, and egress
   filtering are planned hardening work. Treat the application layer as the
   current isolation boundary.

@@ -25,9 +25,10 @@ self-hosted stack (Postgres, Redis, SeaweedFS, SearXNG, optional Ollama and
 Neo4j). The original Streamlit app remains at the repository root as a
 reference and is **not** the production service.
 
-**Phase 1 is implemented and tested.** Retrieval, the autonomous agent, and
-Graph RAG are planned and are not present yet. The checklist is explicit about
-what is real: [`docs/platform/PROGRESS_CHECKLIST.md`](docs/platform/PROGRESS_CHECKLIST.md).
+**Phases 1–2 are implemented and tested:** multi-tenant auth, BYOK chat, and
+document ingestion with hybrid retrieval and cited answers. The autonomous
+agent and Graph RAG are planned and are not present yet. The checklist is
+explicit about what is real: [`docs/platform/PROGRESS_CHECKLIST.md`](docs/platform/PROGRESS_CHECKLIST.md).
 
 ## What works now
 
@@ -37,13 +38,14 @@ what is real: [`docs/platform/PROGRESS_CHECKLIST.md`](docs/platform/PROGRESS_CHE
 | **BYOK providers** | Ollama, OpenAI, Anthropic, Gemini, Groq, OpenRouter, Mistral, DeepSeek, xAI, Together, Fireworks, Perplexity, and custom OpenAI-compatible endpoints |
 | **Credential custody** | Real provider validation before save, AES-256-GCM envelope encryption, tenant/provider binding as associated data, masked hints only, no plaintext in API responses or logs |
 | **Chat** | Server-sent event streaming, cancellation, provider-reported usage, estimated tokens labelled as estimated, failed turns discarded instead of persisted, durable conversation history |
+| **Knowledge (RAG)** | File/URL ingestion to SeaweedFS S3, PDF/DOCX/HTML/text/code parsing, secret scanning and redaction, heading-aware chunking, SHA-256 dedupe and versioning, local/Ollama embeddings with pgvector, Postgres full-text search, reciprocal rank fusion + rerank, cited answers with source cards, document manager UI, golden-set retrieval tests |
 | **Operations** | JSON request logs with request IDs and redaction, Prometheus metrics, health/readiness checks, audit events, Redis rate limiting with a bounded memory fallback |
-| **Web** | Login/register, workspace and conversation navigation, streaming markdown chat, provider key management, usage dashboard, admin audit log, responsive layout and keyboard focus states |
+| **Web** | Login/register, workspace and conversation navigation, streaming markdown chat with a knowledge toggle and source cards, document manager, provider key management, usage dashboard, admin audit log, responsive layout and keyboard focus states |
 | **Deployment** | Docker Compose stack, Caddy reverse proxy with SSE-safe routing, Alembic migrations, secret generation, backup/restore/health scripts, GitHub Actions CI |
 
-RAG, file uploads, the agent runtime, Graph RAG, and PostgreSQL RLS are Phase
-2–5 work. The infrastructure already provisions pgvector, SeaweedFS, and
-SearXNG so those phases do not require a stack rewrite.
+The agent runtime, Graph RAG, and PostgreSQL RLS are Phase 3–5 work. The
+infrastructure already provisions pgvector, SeaweedFS, SearXNG, and Neo4j so
+those phases do not require a stack rewrite.
 
 ## Architecture
 
@@ -54,11 +56,11 @@ Browser
 Caddy :80/:443 ──► /api/* ──► FastAPI (uvicorn) ──► Postgres + pgvector
   │                              │      │
   └──► Next.js :3000             │      ├──► Redis (rate limits, Arq queue)
-                                 │      ├──► SeaweedFS S3 (future uploads)
+                                 │      ├──► SeaweedFS S3 (document uploads)
                                  │      ├──► SearXNG (future web tools)
                                  │      └──► provider APIs / Ollama
                                  │
-                                 └──► Arq worker (session cleanup)
+                                 └──► Arq worker (session cleanup, ingestion)
 ```
 
 - **`apps/web`** — Next.js 15 App Router, TypeScript, Tailwind.
@@ -164,7 +166,7 @@ open a public issue.
 ## Tests and verification
 
 ```bash
-make test-api      # 22 tests
+make test-api      # 47 tests
 make lint-api      # Ruff
 make web-lint
 make web-typecheck
@@ -175,7 +177,9 @@ make check         # all of the above
 The API suite covers crypto round-trips and tamper detection, password hashing,
 registration/login/logout, weak-password and duplicate-email rejection, CSRF,
 cross-tenant denial, credential encryption at rest, provider validation, chat
-streaming and failure cleanup, usage aggregation, and health/audit endpoints.
+streaming and failure cleanup, usage aggregation, health/audit endpoints, and
+RAG: parsers/chunking/scanning units, upload→index→search, dedupe, reindex and
+delete propagation, chat citations, and a golden-set retrieval subset.
 CI additionally runs an Alembic upgrade → downgrade → upgrade round-trip
 against PostgreSQL 16 with pgvector, then validates the Compose configuration.
 
@@ -197,7 +201,7 @@ Groq key, clear `data/chat_history.json`, and shut it down after cutover.
 | Phase | Scope | State |
 |---|---|---|
 | 1 | Auth, tenancy, BYOK, streaming chat, usage, audit, web, deployment | Implemented |
-| 2 | Ingestion, pgvector hybrid retrieval, reranking, citations, document UI | Not started |
+| 2 | Ingestion, pgvector hybrid retrieval, reranking, citations, document UI | Implemented |
 | 3 | Guarded agent runtime, real tools, approvals, budgets, run inspector | Not started |
 | 4 | Graph RAG with Neo4j Community, entity resolution, graph explorer | Not started |
 | 5 | RLS, sandboxing, malware scanning, quotas, observability, load tests | Not started |

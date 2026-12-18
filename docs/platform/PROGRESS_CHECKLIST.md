@@ -1,7 +1,7 @@
 # Telvyn Production Platform — Progress Checklist
 
 Status legend: `[x]` done and verified, `[~]` implemented but needs external verification, `[ ]` not started.
-Last updated: 2026-12-16
+Last updated: 2026-12-18
 
 This checklist is the delivery contract. An item is only `[x]` when the code exists, runs, and has a test or a manual verification recorded in this repository.
 
@@ -77,23 +77,23 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 - [x] Provider key encryption-at-rest inspection
 - [x] Chat streaming with a fake provider
 - [x] Health endpoint
-- [x] Full suite executed on Python 3.14 in this workspace (26 passed)
+- [x] Full suite executed on Python 3.14 in this workspace (47 passed, incl. RAG suites)
 - [ ] PostgreSQL integration suite for the full API test set (the CI migration job currently verifies schema round-trips only)
 
 ## Phase 2 — RAG v2
 
-- [ ] Upload API and SeaweedFS S3 storage
-- [ ] PDF/DOCX/MD/TXT/HTML/code parsers
-- [ ] SHA-256 dedupe and document versioning
-- [ ] Structure-aware chunking with heading paths
-- [ ] Local embeddings (`sentence-transformers`) and pgvector index
-- [ ] Postgres full-text search
-- [ ] Reciprocal Rank Fusion + local cross-encoder rerank
-- [ ] Citations in API and UI with source cards
-- [ ] Incremental reindex and deletion propagation
-- [ ] Document manager UI
-- [ ] Golden-set retrieval evaluation in CI
-- [ ] Secret/PII scanning before indexing
+- [~] Upload API and SeaweedFS S3 storage — boto3 S3 path implemented; tests exercise the local-disk backend. Live SeaweedFS run pending Docker verification
+- [x] PDF/DOCX/MD/TXT/HTML/code parsers
+- [x] SHA-256 dedupe and document versioning
+- [x] Structure-aware chunking with heading paths
+- [~] Local embeddings and pgvector index — Ollama `nomic-embed-text` (768d) default with labelled lexical-hash fallback; pgvector HNSW index in migration. Live Ollama run not verified here; sentence-transformers not bundled
+- [~] Postgres full-text search — GIN index + `ts_rank`/`websearch_to_tsquery` implemented; Python lexical fallback on SQLite. Postgres query path not exercised in this workspace (CI migration job creates the indexes)
+- [~] Reciprocal Rank Fusion + rerank — RRF implemented with a lexical reranker; a cross-encoder model provider is not bundled
+- [x] Citations in API and UI with source cards
+- [x] Incremental reindex and deletion propagation
+- [x] Document manager UI (`/documents`: upload, URL ingest, search tester, reindex/delete)
+- [x] Golden-set retrieval evaluation in CI (subset: `tests/test_rag_golden.py`, 6 cases)
+- [x] Secret/PII scanning before indexing (credentials redacted; PII counted)
 
 ## Phase 3 — Agent runtime
 
@@ -149,12 +149,13 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Check | Result |
 |---|---|
 | Python syntax/compile | passed (`compileall app tests migrations`) |
-| API test suite | passed (26 tests, Python 3.14.10, SQLite fixtures) |
+| API test suite | passed (47 tests, Python 3.14.10, SQLite fixtures; incl. RAG unit/document/golden/chat suites) |
 | API lint | passed (`ruff check app tests migrations`) |
 | Web lint | passed (`next lint`) |
 | Web typecheck | passed (`tsc --noEmit`) |
-| Web production build | passed (Next.js 15.5.31, 7 routes) |
-| Alembic round-trip (SQLite) | passed (upgrade → downgrade → upgrade) |
+| Web production build | passed (Next.js 15.5.31, 8 routes incl. `/documents`) |
+| Alembic round-trip (SQLite) | passed (upgrade → downgrade → upgrade, incl. RAG migration; `alembic check` clean) |
+| RAG live paths (SeaweedFS/Ollama/Postgres FTS) | implemented; not exercised here (no Docker/Postgres/Ollama in this workspace) |
 | Compose YAML parse | passed (`yaml.safe_load`; Docker not available) |
 | Docker Compose config/boot | not run (Docker unavailable in this workspace) |
 | PostgreSQL migration round-trip | configured in CI; not run locally |
