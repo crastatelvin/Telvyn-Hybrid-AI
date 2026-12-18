@@ -23,8 +23,11 @@ RUN chmod +x /app/release.sh
 # Embedded ClamAV for the Fly app (the Compose stack uses a separate clamav
 # service and never starts this process). Runs as the unprivileged app user
 # with a writable database directory under /var/lib/clamav.
+# Debian splits the daemon into clamav-daemon; the clamav package alone only
+# provides the CLI and freshclam, which is why the first image crashed with
+# "/usr/sbin/clamd: not found".
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends clamav \
+    && apt-get install -y --no-install-recommends clamav clamav-daemon \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /var/lib/clamav /app/docker \
     && chown -R telvyn:telvyn /var/lib/clamav
