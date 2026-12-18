@@ -30,6 +30,10 @@ def settings(tmp_path) -> Settings:
         TELVYN_ALLOW_PRIVATE_PROVIDER_URLS=True,
         TELVYN_DEFAULT_PROVIDER="ollama",
         TELVYN_DEFAULT_MODEL="test-model",
+        TELVYN_EMBEDDING_PROVIDER="hash",
+        TELVYN_STORAGE_BACKEND="local",
+        TELVYN_LOCAL_STORAGE_DIR=str(tmp_path / "objects"),
+        TELVYN_RAG_INLINE_INGEST=True,
     )
 
 

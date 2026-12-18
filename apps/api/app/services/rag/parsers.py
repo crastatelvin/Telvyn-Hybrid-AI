@@ -171,20 +171,37 @@ def _parse_text(data: bytes, parser: str) -> ParsedDocument:
     return ParsedDocument(sections=[ParsedSection(text=text)], parser=parser)
 
 
-def parse_document(data: bytes, filename: str, content_type: str | None = None) -> ParsedDocument:
-    """Parse an uploaded document by extension, falling back to content type."""
+def document_kind(filename: str, content_type: str | None = None) -> str | None:
+    """Classify a document as pdf/docx/html/text, or None when unsupported."""
     suffix = Path(filename).suffix.lower()
     mime = (content_type or "").lower()
-
     if suffix == ".pdf" or mime == "application/pdf":
-        return _parse_pdf(data)
+        return "pdf"
     if suffix == ".docx":
-        return _parse_docx(data)
+        return "docx"
     if suffix in {".html", ".htm"} or mime in {"text/html", "application/xhtml+xml"}:
-        return _parse_html(data)
+        return "html"
     if suffix in TEXT_EXTENSIONS or mime.startswith("text/") or mime in {
         "application/json", "application/xml", "application/yaml", "application/x-yaml",
     }:
+        return "text"
+    return None
+
+
+def is_supported_document(filename: str, content_type: str | None = None) -> bool:
+    return document_kind(filename, content_type) is not None
+
+
+def parse_document(data: bytes, filename: str, content_type: str | None = None) -> ParsedDocument:
+    """Parse an uploaded document by extension, falling back to content type."""
+    kind = document_kind(filename, content_type)
+    if kind == "pdf":
+        return _parse_pdf(data)
+    if kind == "docx":
+        return _parse_docx(data)
+    if kind == "html":
+        return _parse_html(data)
+    if kind == "text":
         return _parse_text(data, "text")
     raise AppError(
         415,

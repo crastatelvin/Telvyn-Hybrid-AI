@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import timedelta
 from typing import Any
 
@@ -13,6 +14,9 @@ from sqlalchemy import delete
 from app.config import Settings
 from app.db import create_engine, create_sessionmaker, utcnow
 from app.models import UserSession
+from app.services.rag.embeddings import get_embedder
+from app.services.rag.ingest import process_version
+from app.services.rag.storage import get_storage
 
 logger = logging.getLogger(__name__)
 
@@ -37,11 +41,25 @@ async def cleanup_sessions(ctx: dict[str, Any]) -> int:
     return removed
 
 
+async def ingest_document(ctx: dict[str, Any], version_id: str) -> dict[str, Any]:
+    """Arq job: parse, scan, chunk, embed, and index one document version."""
+    return await process_version(
+        ctx["sessionmaker"],
+        ctx["storage"],
+        ctx["embedder"],
+        ctx["settings"],
+        uuid.UUID(version_id),
+    )
+
+
 async def startup(ctx: dict[str, Any]) -> None:
     settings = Settings()
     engine = create_engine(settings.database_url)
     ctx["engine"] = engine
     ctx["sessionmaker"] = create_sessionmaker(engine)
+    ctx["settings"] = settings
+    ctx["storage"] = get_storage(settings)
+    ctx["embedder"] = get_embedder(settings)
     logger.info("worker started")
 
 
@@ -53,7 +71,7 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 
 
 class WorkerSettings:
-    functions = [heartbeat, cleanup_sessions]
+    functions = [heartbeat, cleanup_sessions, ingest_document]
     cron_jobs = [cron(cleanup_sessions, minute=17, run_at_startup=True, unique=True)]
     on_startup = startup
     on_shutdown = shutdown

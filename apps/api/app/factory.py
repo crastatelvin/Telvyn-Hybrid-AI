@@ -19,7 +19,9 @@ from app.config import Settings
 from app.db import Base, create_engine, create_sessionmaker
 from app.errors import AppError
 from app.logging_config import configure_logging, request_id_var
-from app.routers import audit, auth, chat, conversations, health, providers, usage, workspaces
+from app.routers import audit, auth, chat, conversations, documents, health, providers, usage, workspaces
+from app.services.rag.embeddings import get_embedder
+from app.services.rag.storage import get_storage
 from app.services.ratelimit import RateLimiter
 
 logger = logging.getLogger(__name__)
@@ -55,6 +57,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.sessionmaker = sessionmaker
         app.state.settings = settings
         app.state.limiter = RateLimiter(settings)
+        app.state.storage = get_storage(settings)
+        app.state.embedder = get_embedder(settings)
 
         if settings.auto_create_tables:
             from app import models  # noqa: F401 - registers metadata
@@ -137,6 +141,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         workspaces.router,
         conversations.router,
         chat.router,
+        documents.router,
         providers.router,
         usage.router,
         audit.router,

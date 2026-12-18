@@ -207,3 +207,72 @@ class Page(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class CitationOut(BaseModel):
+    chunk_id: uuid.UUID
+    document_id: uuid.UUID
+    document_title: str
+    heading_path: list[str] = Field(default_factory=list)
+    page: int | None = None
+    section: str | None = None
+    snippet: str
+    score: float
+    source_uri: str | None = None
+    vector_rank: int | None = None
+    fts_rank: int | None = None
+
+
+class DocumentVersionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    document_id: uuid.UUID
+    version: int
+    sha256: str
+    content_type: str | None
+    size_bytes: int
+    parser: str | None
+    embedding_model: str | None
+    chunk_count: int
+    status: str
+    error: str | None
+    created_at: datetime
+    indexed_at: datetime | None
+
+
+class DocumentOut(BaseModel):
+    id: uuid.UUID
+    org_id: uuid.UUID
+    workspace_id: uuid.UUID
+    title: str
+    source_type: str
+    uri: str | None
+    sha256: str
+    status: str
+    current_version: int
+    chunk_count: int
+    version_count: int
+    error: str | None = None
+    scan_findings: dict[str, int] = Field(default_factory=dict)
+    deduplicated: bool = False
+    created_at: datetime
+    updated_at: datetime
+
+
+class DocumentDetailOut(DocumentOut):
+    versions: list[DocumentVersionOut] = Field(default_factory=list)
+
+
+class UrlIngestRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2000)
+    title: str | None = Field(default=None, max_length=300)
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    limit: int = Field(default=6, ge=1, le=20)
+
+
+class SearchResponse(BaseModel):
+    query: str
+    results: list[CitationOut]
