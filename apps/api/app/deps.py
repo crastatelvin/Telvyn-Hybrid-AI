@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated
@@ -13,12 +14,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
 from app.config import Settings
-from app.db import get_session, utcnow
+from app.db import apply_tenant, get_session, tenant_scope, utcnow
 from app.errors import AuthError, ForbiddenError
 from app.models import Membership, Org, User, UserSession
 from app.security import constant_time_equal, hash_token
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
+
+
+async def system_tenant(session: SessionDep) -> AsyncIterator[None]:
+    """Trusted bootstrap scope for registration and maintenance.
+
+    Only server-side code paths that must create or purge across tenants use
+    this; no request input can select it.
+    """
+    async with tenant_scope(system=True):
+        await apply_tenant(session, system=True)
+        yield
+
+
+SystemDep = Annotated[None, Depends(system_tenant)]
 
 
 @dataclass
@@ -67,6 +82,10 @@ async def get_context(request: Request, session: SessionDep) -> AuthContext:
     if not user_session.user.is_active:
         raise AuthError("This account is disabled.", code="account_disabled")
 
+    # The auth lookup used the unscoped identity tables. From here on every
+    # query is bound to the acting user, then to the selected organization.
+    await apply_tenant(session, user_id=user_session.user_id)
+
     requested_org = request.headers.get("x-org-id")
     query = (
         select(Membership)
@@ -84,6 +103,7 @@ async def get_context(request: Request, session: SessionDep) -> AuthContext:
     if not memberships:
         raise ForbiddenError("You are not a member of this organization.")
     membership = memberships[0]
+    await apply_tenant(session, org_id=membership.org_id)
 
     return AuthContext(
         user=user_session.user,

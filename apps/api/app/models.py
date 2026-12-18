@@ -1,8 +1,11 @@
 """SQLAlchemy models.
 
 All tenant-owned rows carry ``org_id`` so every query can be scoped before it is
-authorized. PostgreSQL Row Level Security is added in Phase 5; until then the
-application layer is the isolation boundary and tests assert it.
+authorized. On PostgreSQL, Row Level Security is enforced on every tenant table:
+the request layer binds ``telvyn.tenant_id``/``telvyn.user_id`` with SET LOCAL
+per transaction and policies hide or reject any other organization. The app
+role must not be a superuser or the table owner; see
+docs/platform/FLY_DEPLOY.md ("Role separation and RLS").
 """
 
 from __future__ import annotations

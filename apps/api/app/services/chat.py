@@ -16,7 +16,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
-from app.db import utcnow
+from app.db import TenantContext, tenant_context, utcnow
 from app.errors import AppError, ProviderError
 from app.models import Conversation, Message, ProviderCredential, UsageEvent
 from app.schemas import MessageOut
@@ -296,6 +296,38 @@ async def _discard_failed_turn(
 
 
 async def stream_chat_events(
+    request: Request,
+    *,
+    prepared: PreparedChat,
+    conversation: Conversation,
+    user_message_id: uuid.UUID,
+    user_id: uuid.UUID,
+    request_id: str,
+) -> AsyncIterator[str]:
+    """Stream a reply while keeping the database bound to the conversation org.
+
+    The stream can outlive the dependency phase and may open additional
+    sessions (persistence, cleanup), so the tenant is pinned for the whole
+    generator instead of relying on the request scope.
+    """
+    token = tenant_context.set(
+        TenantContext(org_id=conversation.org_id, user_id=user_id)
+    )
+    try:
+        async for chunk in _stream_chat_events(
+            request,
+            prepared=prepared,
+            conversation=conversation,
+            user_message_id=user_message_id,
+            user_id=user_id,
+            request_id=request_id,
+        ):
+            yield chunk
+    finally:
+        tenant_context.reset(token)
+
+
+async def _stream_chat_events(
     request: Request,
     *,
     prepared: PreparedChat,

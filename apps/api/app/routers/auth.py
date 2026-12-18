@@ -13,7 +13,7 @@ from sqlalchemy.orm import joinedload
 
 from app.config import Settings
 from app.db import utcnow
-from app.deps import ContextDep, SessionDep, client_ip, require_csrf
+from app.deps import ContextDep, SessionDep, SystemDep, client_ip, require_csrf
 from app.errors import AppError, AuthError, ConflictError, RateLimitError
 from app.models import AuditLog, Membership, Org, User, UserSession, Workspace
 from app.schemas import LoginRequest, MeResponse, OrgOut, RegisterRequest, UserOut
@@ -142,6 +142,7 @@ async def register(
     request: Request,
     response: Response,
     session: SessionDep,
+    system_dep: SystemDep,
 ) -> MeResponse:
     settings: Settings = request.app.state.settings
     limiter = request.app.state.limiter

@@ -177,7 +177,12 @@ def upgrade() -> None:
     op.create_index(op.f("ix_agent_tool_invocations_run_id"), "agent_tool_invocations", ["run_id"], unique=False)
     op.create_index(op.f("ix_agent_tool_invocations_step_id"), "agent_tool_invocations", ["step_id"], unique=False)
     op.create_index(op.f("ix_agent_tool_invocations_tool_name"), "agent_tool_invocations", ["tool_name"], unique=False)
-    op.create_index(op.f("ix_agent_tool_invocations_approval_id"), "agent_tool_invocations", ["approval_id"], unique=False)
+    op.create_index(
+        op.f("ix_agent_tool_invocations_approval_id"),
+        "agent_tool_invocations",
+        ["approval_id"],
+        unique=False,
+    )
     op.create_index("ix_tool_invocations_run_step", "agent_tool_invocations", ["run_id", "step_id"], unique=False)
 
 

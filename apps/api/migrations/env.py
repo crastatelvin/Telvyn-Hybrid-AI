@@ -10,8 +10,7 @@ import asyncio
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import pool
-from sqlalchemy.engine import Connection
+from sqlalchemy import pool, text
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app import models  # noqa: F401 - registers all tables on Base.metadata
@@ -41,7 +40,12 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
-def do_run_migrations(connection: Connection) -> None:
+def do_run_migrations(connection) -> None:
+    # Migrations run as the owner/admin and may need to touch rows that RLS
+    # would otherwise hide. The system flag is scoped to this trusted process,
+    # never to request-scoped application connections.
+    if connection.dialect.name == "postgresql":
+        connection.execute(text("SET telvyn.system = 'on'"))
     context.configure(
         connection=connection,
         target_metadata=target_metadata,

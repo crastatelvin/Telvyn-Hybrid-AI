@@ -12,8 +12,8 @@ from arq.connections import RedisSettings
 from sqlalchemy import delete
 
 from app.config import Settings
-from app.db import create_engine, create_sessionmaker, utcnow
-from app.models import AuditLog, UserSession
+from app.db import create_engine, create_sessionmaker, tenant_scope, utcnow
+from app.models import AuditLog, DocumentVersion, UserSession
 from app.services.rag.embeddings import get_embedder
 from app.services.rag.ingest import process_version
 from app.services.rag.storage import get_storage
@@ -27,16 +27,17 @@ async def heartbeat(ctx: dict[str, Any]) -> str:
 
 async def cleanup_sessions(ctx: dict[str, Any]) -> int:
     sessionmaker = ctx["sessionmaker"]
-    async with sessionmaker() as session:
-        cutoff = utcnow() - timedelta(days=30)
-        result = await session.execute(
-            delete(UserSession).where(
-                (UserSession.expires_at < utcnow())
-                | ((UserSession.revoked_at.is_not(None)) & (UserSession.revoked_at < cutoff))
+    async with tenant_scope(system=True):
+        async with sessionmaker() as session:
+            cutoff = utcnow() - timedelta(days=30)
+            result = await session.execute(
+                delete(UserSession).where(
+                    (UserSession.expires_at < utcnow())
+                    | ((UserSession.revoked_at.is_not(None)) & (UserSession.revoked_at < cutoff))
+                )
             )
-        )
-        await session.commit()
-        removed = result.rowcount or 0
+            await session.commit()
+            removed = result.rowcount or 0
     logger.info("session cleanup removed %s rows", removed)
     return removed
 
@@ -48,10 +49,11 @@ async def purge_expired(ctx: dict[str, Any]) -> dict[str, int]:
     removed = {"audit_logs": 0}
     if settings.audit_retention_days > 0:
         cutoff = utcnow() - timedelta(days=settings.audit_retention_days)
-        async with sessionmaker() as session:
-            result = await session.execute(delete(AuditLog).where(AuditLog.created_at < cutoff))
-            await session.commit()
-            removed["audit_logs"] = result.rowcount or 0
+        async with tenant_scope(system=True):
+            async with sessionmaker() as session:
+                result = await session.execute(delete(AuditLog).where(AuditLog.created_at < cutoff))
+                await session.commit()
+                removed["audit_logs"] = result.rowcount or 0
     logger.info("retention purge removed %s", removed)
     return removed
 
@@ -62,13 +64,22 @@ async def ingest_document(ctx: dict[str, Any], version_id: str) -> dict[str, Any
     Embedder is None: process_version resolves the document workspace's
     BYOK embedding credential (or the settings default) itself.
     """
-    return await process_version(
-        ctx["sessionmaker"],
-        ctx["storage"],
-        None,
-        ctx["settings"],
-        uuid.UUID(version_id),
-    )
+    settings = ctx["settings"]
+    sessionmaker = ctx["sessionmaker"]
+    storage = ctx["storage"]
+    vid = uuid.UUID(version_id)
+
+    # Resolve the owning tenant under the bootstrap scope, then process as that
+    # tenant so RLS still scopes every read and write in the job.
+    async with tenant_scope(system=True):
+        async with sessionmaker() as session:
+            version = await session.get(DocumentVersion, vid)
+            org_id = version.org_id if version is not None else None
+    if org_id is None:
+        return {"status": "missing", "version_id": version_id}
+
+    async with tenant_scope(org_id=org_id):
+        return await process_version(sessionmaker, storage, None, settings, vid)
 
 
 async def startup(ctx: dict[str, Any]) -> None:

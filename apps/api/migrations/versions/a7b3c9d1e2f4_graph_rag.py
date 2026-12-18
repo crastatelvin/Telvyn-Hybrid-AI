@@ -7,9 +7,8 @@ Create Date: 2026-12-18 12:30:00
 Adds graph_entities, graph_edges, and graph_extraction_runs tables for Graph RAG.
 """
 
-from alembic import op
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from alembic import op
 from sqlalchemy.dialects.sqlite import JSON as sqlite_json
 
 # revision identifiers, used by Alembic.

@@ -82,6 +82,9 @@ def upgrade() -> None:
     op.create_index(op.f("ix_document_versions_sha256"), "document_versions", ["sha256"], unique=False)
     op.create_index(op.f("ix_document_versions_status"), "document_versions", ["status"], unique=False)
     op.create_index(op.f("ix_document_versions_workspace_id"), "document_versions", ["workspace_id"], unique=False)
+    if op.get_bind().dialect.name == "postgresql":
+        # The vector type must exist before the chunks column is created.
+        op.execute("CREATE EXTENSION IF NOT EXISTS vector")
     op.create_table(
         "chunks",
         sa.Column("id", sa.Uuid(), nullable=False),
