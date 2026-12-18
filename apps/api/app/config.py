@@ -69,6 +69,30 @@ class Settings(BaseSettings):
 
     max_upload_mb: int = Field(25, alias="TELVYN_MAX_UPLOAD_MB")
 
+    # Object storage: S3-compatible (SeaweedFS in the compose stack). The
+    # "auto" backend uses S3 when credentials are set, otherwise local disk.
+    storage_backend: str = Field("auto", alias="TELVYN_STORAGE_BACKEND")
+    local_storage_dir: str = Field(".local-objects", alias="TELVYN_LOCAL_STORAGE_DIR")
+    s3_endpoint: str | None = Field(None, alias="S3_ENDPOINT")
+    s3_public_endpoint: str | None = Field(None, alias="S3_PUBLIC_ENDPOINT")
+    s3_access_key: str = Field("", alias="S3_ACCESS_KEY")
+    s3_secret_key: str = Field("", alias="S3_SECRET_KEY")
+    s3_bucket: str = Field("telvyn", alias="S3_BUCKET")
+    s3_region: str = Field("us-east-1", alias="S3_REGION")
+    s3_use_ssl: bool = Field(False, alias="S3_USE_SSL")
+
+    # Retrieval (RAG v2)
+    rag_enabled: bool = Field(True, alias="TELVYN_RAG_ENABLED")
+    rag_inline_ingest: bool = Field(True, alias="TELVYN_RAG_INLINE_INGEST")
+    rag_context_chunks: int = Field(6, alias="TELVYN_RAG_CONTEXT_CHUNKS")
+    embedding_provider: str = Field("ollama", alias="TELVYN_EMBEDDING_PROVIDER")
+    embedding_model: str = Field("nomic-embed-text", alias="OLLAMA_EMBED_MODEL")
+    embedding_dim: int = Field(768, alias="EMBEDDING_DIM")
+    embedding_fallback: str = Field("hash", alias="TELVYN_EMBEDDING_FALLBACK")
+    rerank_provider: str = Field("lexical", alias="TELVYN_RERANK_PROVIDER")
+    chunk_max_chars: int = Field(2400, alias="TELVYN_CHUNK_MAX_CHARS")
+    chunk_overlap_chars: int = Field(200, alias="TELVYN_CHUNK_OVERLAP_CHARS")
+
     @field_validator("master_key")
     @classmethod
     def validate_master_key(cls, value: str) -> str:
@@ -112,6 +136,8 @@ class Settings(BaseSettings):
             ):
                 if any(marker in value.lower() for marker in _INSECURE_MARKERS):
                     problems.append(f"{name} still contains an example value")
+            if self.storage_backend.lower() == "local":
+                problems.append("TELVYN_STORAGE_BACKEND must not be local in production; configure S3")
             if problems:
                 raise ValueError("; ".join(problems))
         return self
