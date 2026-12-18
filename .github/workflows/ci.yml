@@ -108,24 +108,30 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
-      - name: Migrate as the owner
+      - name: Create the limited role without grants
+        working-directory: apps/api
+        run: |
+          PGPASSWORD=telvyn-ci-password psql -h localhost -U telvyn -d telvyn -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'telvyn_app') THEN
+              CREATE ROLE telvyn_app LOGIN PASSWORD 'telvyn_app'
+                NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+            END IF;
+          END $$;
+          SQL
+      - name: Migrate as the owner, not the runtime role
         working-directory: apps/api
         env:
-          DATABASE_URL: postgresql+asyncpg://telvyn:telvyn-ci-password@localhost:5432/telvyn
+          DATABASE_URL: postgresql+asyncpg://telvyn_app:telvyn_app@localhost:5432/telvyn
+          MIGRATION_DATABASE_URL: postgresql+asyncpg://telvyn:telvyn-ci-password@localhost:5432/telvyn
         run: alembic upgrade head
-      - name: Grant runtime privileges to a limited role
-        run: |
-          PGPASSWORD=telvyn-ci-password psql -h localhost -U telvyn -d telvyn <<'SQL'
-          CREATE ROLE telvyn_app LOGIN PASSWORD 'telvyn_app'
-            NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-          GRANT USAGE ON SCHEMA public TO telvyn_app;
-          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO telvyn_app;
-          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO telvyn_app;
-          ALTER DEFAULT PRIVILEGES FOR ROLE telvyn IN SCHEMA public
-            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO telvyn_app;
-          ALTER DEFAULT PRIVILEGES FOR ROLE telvyn IN SCHEMA public
-            GRANT USAGE, SELECT ON SEQUENCES TO telvyn_app;
-          SQL
+      - name: Provision runtime grants
+        working-directory: apps/api
+        env:
+          DATABASE_URL: postgresql+asyncpg://telvyn_app:telvyn_app@localhost:5432/telvyn
+          MIGRATION_DATABASE_URL: postgresql+asyncpg://telvyn:telvyn-ci-password@localhost:5432/telvyn
+        run: python -m app.cli.provision_runtime_role
       - name: RLS tests as the limited role
         working-directory: apps/api
         env:
@@ -182,7 +188,7 @@ jobs:
           npm ci --no-audit --no-fund
           npm audit --omit=dev --audit-level=high
       - name: Trivy filesystem scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .

@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app import models  # noqa: F401 - registers all tables on Base.metadata
 from app.config import Settings
-from app.db import Base
+from app.db import Base, asyncpg_url
 
 config = context.config
 
@@ -24,7 +24,9 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 settings = Settings()
-config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
+# Migrations may run as the owner/admin while the API runs as a limited role.
+database_url = asyncpg_url(settings.migration_database_url or settings.database_url)
+config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 
 
 def run_migrations_offline() -> None:

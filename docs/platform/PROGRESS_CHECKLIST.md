@@ -122,6 +122,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 ## Phase 5 — Hardening and operations
 
 - [x] Postgres RLS policies on all tenant tables (per-transaction SET LOCAL; policies on every org_id table, orgs, and memberships; registration/maintenance use a separate system scope request input cannot select; the runtime role must be non-superuser and non-owner)
+- [x] Runtime-role separation and provisioning (`MIGRATION_DATABASE_URL` owner vs `DATABASE_URL` limited `telvyn_app`; release command `alembic upgrade head && python -m app.cli.provision_runtime_role`; provisioning creates/alters the role with NOSUPERUSER/NOCREATEDB/NOCREATEROLE/NOBYPASSRLS, grants DML/sequences and default privileges, refuses shared-owner/different-target/non-Postgres, and verifies ownership privileges; deploy script splits the MPG URL, generates the runtime password, imports both secrets, and rotates the runtime password on re-run; CI `rls` job creates the role without grants, migrates as the owner through `MIGRATION_DATABASE_URL`, provisions, then runs RLS as the limited role)
 - [x] Virus scanning for uploads (ClamAV via INSTREAM; fail-closed when enabled; required in production; optional `none` for dev)
 - [x] Redis-backed distributed rate limits (existing backend) and per-workspace quotas (document count + storage, enforced before storage)
 - [x] Retention policies and data export/delete (audit retention purge job; workspace zip export with documents + conversations; full workspace deletion with object cleanup)
@@ -150,7 +151,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Check | Result |
 |---|---|
 | Python syntax/compile | passed (`compileall app tests migrations`) |
-| API test suite | passed (139 tests, Python 3.14.10, SQLite fixtures; incl. RAG, provider-gateway, BYOK embedding/rerank, agent runtime, sandbox, and hardening suites). Neo4j driver aligned to the pinned 5.26.0 and the full suite re-run green |
+| API test suite | passed (147 passed, 1 skipped, Python 3.14.10, SQLite fixtures; incl. RAG, provider-gateway, BYOK embedding/rerank, agent runtime, sandbox, hardening, runtime-role provisioning guardrails, and observability suites). Neo4j driver aligned to the pinned 5.26.0 and the full suite re-run green |
 | Hardening tests | passed (15 tests: ClamAV clean/detection/unavailable, document+storage quotas, dedupe bypass, export contents, workspace deletion + object cleanup, retention purge, DNS-pinned egress incl. per-hop redirect revalidation, and code-sandbox isolation) |
 | Backup verifier | tested (synthetic valid archive passes; invalid dump magic rejected with exit 1); no live Postgres/age in this workspace, so the full restore drill remains outstanding |
 | API lint | passed (`ruff check app tests migrations`) |
@@ -159,7 +160,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Web production build | passed (Next.js 15.5.31, 8 routes incl. premium landing `/` and `/documents`; lint + typecheck clean) |
 | Alembic round-trip (SQLite) | passed (upgrade → downgrade → upgrade, incl. RAG migration; `alembic check` clean) |
 | Alembic round-trip (Postgres) | passed (upgrade → downgrade base → upgrade with the RLS migration; 19 forced-RLS tables, 22 policies) |
-| PostgreSQL RLS | passed against local Postgres 18 with a non-superuser, non-owner app role: cross-tenant insert rejected, cross-tenant update/delete affect 0 rows, no-tenant reads return 0 rows, API cross-tenant reads 404, and registration works under the system scope. CI job `rls` runs this on every push; the SQLite suite skips it |
+| PostgreSQL RLS | passed against local Postgres 18 with a non-superuser, non-owner app role: cross-tenant insert rejected, cross-tenant update/delete affect 0 rows, no-tenant reads return 0 rows, API cross-tenant reads 404, and registration works under the system scope. CI job `rls` runs the same split (role without grants → owner migration via `MIGRATION_DATABASE_URL` → provisioning → RLS tests); the SQLite suite skips it |
 | RAG live paths (SeaweedFS/Ollama/Postgres FTS) | implemented; not exercised here (no Docker/Postgres/Ollama in this workspace) |
 | Compose YAML parse | passed (`yaml.safe_load`; Docker not available) |
 | Docker Compose config/boot | not run (Docker unavailable in this workspace) |

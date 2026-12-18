@@ -59,6 +59,10 @@ class Settings(BaseSettings):
         alias="DATABASE_URL",
     )
     redis_url: str = Field("redis://localhost:6379/0", alias="REDIS_URL")
+    # Migrations run as the owner/admin; the API and worker run as a limited
+    # role. When MIGRATION_DATABASE_URL is set, Alembic uses it instead of
+    # DATABASE_URL so runtime and migration credentials can be separated.
+    migration_database_url: str = Field("", alias="MIGRATION_DATABASE_URL")
     rate_limit_backend: str = Field("memory", alias="TELVYN_RATE_LIMIT_BACKEND")
     auto_create_tables: bool = Field(True, alias="TELVYN_AUTO_CREATE_TABLES")
 

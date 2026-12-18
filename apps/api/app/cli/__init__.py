@@ -1,0 +1,1 @@
+"""Operational CLI commands (run with ``python -m app.cli.<module>``)."""

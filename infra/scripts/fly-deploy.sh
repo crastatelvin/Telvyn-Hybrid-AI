@@ -51,14 +51,72 @@ if [[ "$SKIP_RESOURCES" -ne 1 ]]; then
   if ! "$FLY_BIN" mpg list 2>/dev/null | grep -q "$DB_NAME"; then
     "$FLY_BIN" mpg create --name "$DB_NAME" --region "$REGION" --plan Developer
   fi
-  # attach sets DATABASE_URL as a secret on the API app. Its output contains
-  # the connection string (with password), so capture it silently.
+  # mpg attach prints the cluster connection string but refuses to overwrite
+  # an existing secret. Attach under a temporary variable, capture the owner
+  # URL, then remove the temporary secret. The runtime URL uses a separate
+  # limited role; the release command provisions/grants it after migrations.
+  owner_var="MIGRATION_DATABASE_URL_TMP_$(date +%s)_$$"
+  cleanup_tmp() {
+    "$FLY_BIN" secrets unset -a "$API_APP" "$owner_var" >/dev/null 2>&1 || true
+  }
+  trap cleanup_tmp EXIT
   attach_log="$(mktemp)"
-  if ! "$FLY_BIN" mpg attach "$DB_NAME" --app "$API_APP" >"$attach_log" 2>&1; then
-    echo "    mpg attach failed (may already be attached):"
-    tail -n 3 "$attach_log" || true
+  if ! "$FLY_BIN" mpg attach "$DB_NAME" --app "$API_APP" \
+      --variable-name "$owner_var" >"$attach_log" 2>&1; then
+    echo "    mpg attach failed:"
+    tail -n 3 "$attach_log" >&2 || true
+    rm -f "$attach_log"
+    exit 1
   fi
+  owner_url="$(
+    OWNER_ATTACH_LOG="$attach_log" python3 - <<'PY'
+import os
+import re
+from urllib.parse import urlsplit
+
+text = open(os.environ["OWNER_ATTACH_LOG"], encoding="utf-8").read()
+for match in re.finditer(r"postgres(?:ql)?(?:\+asyncpg)?://\S+", text):
+    candidate = match.group(0).rstrip("`),.;,")
+    parts = urlsplit(candidate)
+    if parts.hostname and parts.path not in ("", "/"):
+        print(candidate)
+        break
+PY
+  )"
   rm -f "$attach_log"
+  cleanup_tmp
+  trap - EXIT
+  if [[ -z "$owner_url" ]]; then
+    echo "error: could not read the Managed Postgres connection string from 'fly mpg attach'." >&2
+    echo "       Set MIGRATION_DATABASE_URL on $API_APP manually, then re-run." >&2
+    exit 1
+  fi
+
+  # Build the runtime URL with a generated password for the limited role.
+  runtime_url="$(
+    OWNER_URL="$owner_url" python3 - <<'PY'
+import os
+from secrets import token_urlsafe
+from urllib.parse import quote, urlsplit, urlunsplit
+
+owner = os.environ["OWNER_URL"]
+if owner.startswith("postgres://"):
+    owner = "postgresql://" + owner[len("postgres://"):]
+elif owner.startswith("postgresql+asyncpg://"):
+    owner = "postgresql://" + owner[len("postgresql+asyncpg://"):]
+parts = urlsplit(owner)
+password = token_urlsafe(32)
+network = f"telvyn_app:{quote(password, safe='')}@{parts.hostname}"
+if parts.port:
+    network += f":{parts.port}"
+print(urlunsplit(("postgresql+asyncpg", network, parts.path, parts.query, parts.fragment)))
+PY
+  )"
+
+  # Import both URLs in one secret update (values are not printed).
+  printf 'DATABASE_URL=%s\nMIGRATION_DATABASE_URL=%s\n' \
+    "$runtime_url" "$owner_url" | "$FLY_BIN" secrets import -a "$API_APP" >/dev/null
+  echo "    database roles configured (owner for migrations, telvyn_app for the API/worker)"
 
   echo "==> Redis ($REDIS_NAME)"
   if ! "$FLY_BIN" redis list 2>/dev/null | grep -q "$REDIS_NAME"; then

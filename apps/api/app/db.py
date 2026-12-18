@@ -134,7 +134,21 @@ def install_rls(engine: AsyncEngine) -> None:
             )
 
 
+def asyncpg_url(url: str) -> str:
+    """Normalize a generic PostgreSQL DSN to the asyncpg dialect.
+
+    Managed Postgres providers sometimes hand out ``postgresql://`` or
+    ``postgres://``; SQLAlchemy would otherwise select a synchronous driver.
+    """
+    if url.startswith("postgres://"):
+        return "postgresql+asyncpg://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        return "postgresql+asyncpg://" + url[len("postgresql://"):]
+    return url
+
+
 def create_engine(url: str, *, echo: bool = False) -> AsyncEngine:
+    url = asyncpg_url(url)
     kwargs: dict[str, object] = {"echo": echo, "pool_pre_ping": True}
     if url.startswith("postgresql"):
         kwargs.update({"pool_size": 10, "max_overflow": 20, "pool_recycle": 1800})
