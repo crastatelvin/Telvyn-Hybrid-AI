@@ -222,13 +222,18 @@ PY
     unset redis_url
   fi
 
-  echo "==> Tigris object storage for $API_APP"
-  storage_log="$(mktemp)"
-  if ! "$FLY_BIN" storage create --app "$API_APP" --name "${FLY_BUCKET_NAME:-telvyn}" --yes >"$storage_log" 2>&1; then
-    echo "    storage create failed (bucket may already exist for this app):"
-    tail -n 3 "$storage_log" || true
+  if [[ -n "${S3_ENDPOINT:-}" && -n "${S3_ACCESS_KEY:-}" ]]; then
+    echo "==> Object storage ($S3_ENDPOINT, bucket ${S3_BUCKET:-telvyn})"
+    echo "    external S3-compatible endpoint configured"
+  else
+    echo "==> Tigris object storage for $API_APP"
+    storage_log="$(mktemp)"
+    if ! "$FLY_BIN" storage create --app "$API_APP" --name "${FLY_BUCKET_NAME:-telvyn}" --yes >"$storage_log" 2>&1; then
+      echo "    storage create failed (bucket may already exist for this app):"
+      tail -n 3 "$storage_log" || true
+    fi
+    rm -f "$storage_log"
   fi
-  rm -f "$storage_log"
 
   echo "==> uploading secrets (values never printed)"
   python3 infra/scripts/fly_secrets.py --app "$API_APP" --flyctl "$FLY_BIN"

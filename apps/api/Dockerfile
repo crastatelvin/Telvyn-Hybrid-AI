@@ -17,6 +17,8 @@ RUN pip install --no-cache-dir .
 
 COPY alembic.ini ./
 COPY migrations ./migrations
+COPY release.sh ./
+RUN chmod +x /app/release.sh
 
 # Embedded ClamAV for the Fly app (the Compose stack uses a separate clamav
 # service and never starts this process). Runs as the unprivileged app user

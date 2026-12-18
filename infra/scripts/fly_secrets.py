@@ -59,9 +59,11 @@ def main() -> int:
         "TELVYN_WEB_ORIGIN": "https://telvyn-web.fly.dev",
         "TELVYN_STORAGE_BACKEND": "s3",
         "S3_BUCKET": args.s3_bucket,
-        "S3_ENDPOINT": args.s3_endpoint,
-        "S3_REGION": "auto",
-        "S3_USE_SSL": "true",
+        # External S3-compatible endpoints (for example Neon Object Storage)
+        # can override the defaults; leave them unset for Tigris.
+        "S3_ENDPOINT": os.environ.get("S3_ENDPOINT", args.s3_endpoint),
+        "S3_REGION": os.environ.get("S3_REGION", "auto"),
+        "S3_USE_SSL": os.environ.get("S3_USE_SSL", "true"),
         "TELVYN_EMBEDDING_PROVIDER": "ollama",
         "TELVYN_EMBEDDING_FALLBACK": "hash",
         "TELVYN_RATE_LIMIT_BACKEND": "redis",
@@ -69,6 +71,10 @@ def main() -> int:
         "TELVYN_CLAMAV_HOST": "127.0.0.1",
         "TELVYN_CLAMAV_PORT": "3310",
     }
+    if os.environ.get("S3_ACCESS_KEY"):
+        secrets["S3_ACCESS_KEY"] = os.environ["S3_ACCESS_KEY"]
+    if os.environ.get("S3_SECRET_KEY"):
+        secrets["S3_SECRET_KEY"] = os.environ["S3_SECRET_KEY"]
     assignments = [f"{key}={value}" for key, value in secrets.items()]
     print(f"setting {len(assignments)} secrets on {args.app} (values not printed)")
     result = subprocess.run(

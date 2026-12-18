@@ -16,10 +16,12 @@ primary_region = "sin"
   clamav = "/app/docker/run-clamd.sh"
 
 [deploy]
-  # Runs once per release with app secrets available. Migrations run as the
-  # owner (MIGRATION_DATABASE_URL); the release command then provisions the
-  # limited runtime role (DATABASE_URL) before the new machines start.
-  release_command = "alembic upgrade head && python -m app.cli.provision_runtime_role"
+  # Runs once per release with app secrets available. /app/release.sh migrates
+  # as the owner (MIGRATION_DATABASE_URL) and then provisions the limited
+  # runtime role (DATABASE_URL) before the new machines start. It is an
+  # executable rather than a shell string: Fly does not run release_command
+  # through a shell, so operators like && would be passed to alembic.
+  release_command = "/app/release.sh"
 
 [http_service]
   internal_port = 8000
