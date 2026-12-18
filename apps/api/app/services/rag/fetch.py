@@ -4,15 +4,15 @@ Every hop (including redirects) is re-validated: http/https only, no embedded
 credentials, and hostnames resolving to private/link-local/reserved addresses
 are rejected unless the deployment explicitly allows private targets. This
 mirrors the provider base-URL guard but permits query strings, which fetched
-pages commonly carry. DNS pinning/rebinding protection is Phase 5 work.
+pages commonly carry. Every connection is DNS-pinned through
+``app.services.egress`` and each redirect hop is re-validated, so a hostname
+cannot flip from public to internal between the check and the connect.
 """
 
 from __future__ import annotations
 
-import asyncio
 import ipaddress
 import logging
-import socket
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
 
@@ -20,6 +20,7 @@ import httpx
 
 from app.config import Settings
 from app.errors import AppError
+from app.services import egress
 from app.services.egress import build_client
 from app.services.net import _is_blocked_ip  # noqa: PLC2701 - shared guard helper
 
@@ -54,14 +55,15 @@ async def _validate_fetch_url(url: str, *, allow_private: bool) -> None:
         return
     if host.lower() in _BLOCKED_HOSTNAMES:
         raise AppError(400, "invalid_url", "Private and metadata addresses are not allowed.")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
     try:
-        addresses = await asyncio.get_running_loop().getaddrinfo(
-            host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM
-        )
-    except socket.gaierror as exc:
-        raise AppError(400, "invalid_url", "URL hostname could not be resolved.") from exc
+        addresses = await egress.resolve_addresses(host, port)
+    except AppError as exc:
+        if exc.code == "egress_unresolvable":
+            raise AppError(400, "invalid_url", "URL hostname could not be resolved.") from exc
+        raise
     for address in addresses:
-        if _is_blocked_ip(address[4][0]) or ipaddress.ip_address(address[4][0]).is_private:
+        if _is_blocked_ip(address) or ipaddress.ip_address(address).is_private:
             raise AppError(400, "invalid_url", "URL resolves to a private or reserved address.")
 
 

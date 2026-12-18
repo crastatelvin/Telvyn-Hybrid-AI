@@ -373,6 +373,60 @@ async def test_fetch_url_blocks_private_when_not_allowed(settings):
     assert excinfo.value.code == "invalid_url"
 
 
+async def _start_redirect_server(target: dict[str, str]) -> tuple[asyncio.AbstractServer, int]:
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        location = target.get("location", "")
+        writer.write(
+            b"HTTP/1.1 302 Found\r\nLocation: "
+            + location.encode()
+            + b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = int(server.sockets[0].getsockname()[1])
+    return server, port
+
+
+async def test_fetch_url_revalidates_every_redirect_host(monkeypatch, settings):
+    """A public first hop must not launder a redirect to a private address."""
+
+    target: dict[str, str] = {}
+    server, port = await _start_redirect_server(target)
+    try:
+        addresses = {
+            "a.test": ["93.184.216.34"],
+            "b.test": ["127.0.0.1"],
+        }
+
+        async def fake_resolve_addresses(host, port):
+            if host not in addresses:
+                raise AppError(403, "egress_unresolvable", "unresolvable")
+            return list(addresses[host])
+
+        async def fake_resolve_allowed(host, port_, *, allow_private):
+            if host == "a.test":
+                # Resolve publicly for validation but connect to the local
+                # test server, mimicking the pinned-IP path.
+                return "127.0.0.1"
+            raise AppError(403, "egress_blocked", "blocked")
+
+        monkeypatch.setattr(egress, "resolve_addresses", fake_resolve_addresses)
+        monkeypatch.setattr(egress, "resolve_allowed_ip", fake_resolve_allowed)
+        target["location"] = f"http://b.test:{port}/doc.md"
+        blocked_settings = settings.model_copy(update={"allow_private_provider_urls": False})
+
+        with pytest.raises(AppError) as excinfo:
+            await fetch_url(f"http://a.test:{port}/doc.md", blocked_settings)
+        assert excinfo.value.status_code == 400
+        assert excinfo.value.code == "invalid_url"
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
 async def test_resolve_allowed_ip_prefers_public_and_rejects_private_only(monkeypatch):
     class Loop:
         def __init__(self, addresses: list[str]) -> None:

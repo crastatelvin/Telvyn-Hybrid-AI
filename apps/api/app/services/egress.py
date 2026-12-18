@@ -30,16 +30,12 @@ _BLOCKED_HOSTNAMES: Final = {
 }
 
 
-async def resolve_allowed_ip(
-    host: str,
-    port: int,
-    *,
-    allow_private: bool,
-) -> str:
-    """Resolve a host and return one allowed, pinned IPv4/IPv6 address."""
-    if host.lower() in _BLOCKED_HOSTNAMES:
-        raise AppError(403, "egress_blocked", "That hostname is not allowed for egress.")
+async def resolve_addresses(host: str, port: int) -> list[str]:
+    """Resolve a host and return its unique addresses.
 
+    Extracted as a seam so callers (and tests) can control DNS without
+    patching event-loop internals.
+    """
     try:
         infos = await asyncio.get_running_loop().getaddrinfo(
             host, port, type=socket.SOCK_STREAM
@@ -52,7 +48,20 @@ async def resolve_allowed_ip(
         address = info[4][0]
         if address not in addresses:
             addresses.append(address)
+    return addresses
 
+
+async def resolve_allowed_ip(
+    host: str,
+    port: int,
+    *,
+    allow_private: bool,
+) -> str:
+    """Resolve a host and return one allowed, pinned IPv4/IPv6 address."""
+    if host.lower() in _BLOCKED_HOSTNAMES:
+        raise AppError(403, "egress_blocked", "That hostname is not allowed for egress.")
+
+    addresses = await resolve_addresses(host, port)
     allowed = [
         address
         for address in addresses

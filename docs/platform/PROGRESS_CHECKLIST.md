@@ -151,7 +151,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 |---|---|
 | Python syntax/compile | passed (`compileall app tests migrations`) |
 | API test suite | passed (138 tests, Python 3.14.10, SQLite fixtures; incl. RAG, provider-gateway, BYOK embedding/rerank, agent runtime, sandbox, and hardening suites) |
-| Hardening tests | passed (14 tests: ClamAV clean/detection/unavailable, document+storage quotas, dedupe bypass, export contents, workspace deletion + object cleanup, retention purge, DNS-pinned egress, and code-sandbox isolation) |
+| Hardening tests | passed (15 tests: ClamAV clean/detection/unavailable, document+storage quotas, dedupe bypass, export contents, workspace deletion + object cleanup, retention purge, DNS-pinned egress incl. per-hop redirect revalidation, and code-sandbox isolation) |
 | Backup verifier | tested (synthetic valid archive passes; invalid dump magic rejected with exit 1); no live Postgres/age in this workspace, so the full restore drill remains outstanding |
 | API lint | passed (`ruff check app tests migrations`) |
 | Web lint | passed (`next lint`) |

@@ -135,6 +135,9 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
 
+  # ClamAV is fail-closed: API/worker startup does not wait for the scanner, so
+  # a slow signature update cannot block boot; uploads are rejected
+  # (503 malware_scanner_unavailable) until ClamAV is healthy.
   clamav:
     image: clamav/clamav:stable
     restart: unless-stopped
