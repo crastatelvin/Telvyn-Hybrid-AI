@@ -137,7 +137,7 @@ async def retrieve(
         return []
 
     query_tokens = tokenize(query)
-    embedding_result = await embedder.embed_texts([query])
+    embedding_result = await embedder.embed_texts([query], "query")
     query_vector = embedding_result.vectors[0] if embedding_result.vectors else []
     dialect = session.get_bind().dialect.name if session.get_bind() is not None else "sqlite"
 

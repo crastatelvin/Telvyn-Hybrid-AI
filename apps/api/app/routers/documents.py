@@ -25,6 +25,7 @@ from app.schemas import (
     UrlIngestRequest,
 )
 from app.services.audit import record_audit
+from app.services.rag.embeddings import build_embedder
 from app.services.rag.fetch import fetch_url
 from app.services.rag.ingest import (
     CreatedDocument,
@@ -113,10 +114,12 @@ async def _to_out(
 async def _process_or_enqueue(request: Request, created: CreatedDocument) -> None:
     settings = request.app.state.settings
     if settings.rag_inline_ingest:
+        # embedder=None: process_version resolves the workspace's BYOK
+        # embedding credential (or the settings default) itself.
         await process_version(
             request.app.state.sessionmaker,
             request.app.state.storage,
-            request.app.state.embedder,
+            None,
             settings,
             created.version_id,
         )
@@ -128,7 +131,7 @@ async def _process_or_enqueue(request: Request, created: CreatedDocument) -> Non
             await process_version(
                 request.app.state.sessionmaker,
                 request.app.state.storage,
-                request.app.state.embedder,
+                None,
                 settings,
                 created.version_id,
             )
@@ -342,10 +345,13 @@ async def search_workspace(
 ) -> SearchResponse:
     workspace = await get_workspace(session, context.org.id, workspace_id)
     settings = request.app.state.settings
+    embedder = await build_embedder(
+        session, settings, org_id=context.org.id, workspace_id=workspace.id
+    )
     citations = await retrieve(
         session,
         settings,
-        request.app.state.embedder,
+        embedder,
         org_id=context.org.id,
         workspace_id=workspace.id,
         query=payload.query,

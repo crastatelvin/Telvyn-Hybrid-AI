@@ -26,6 +26,7 @@ from app.services.audit import record_audit
 from app.services.crypto import SecretBox
 from app.services.net import validate_outbound_base_url
 from app.services.providers.registry import SPECS, build_provider, get_spec, is_chat_spec
+from app.services.rag.embeddings import validate_embedding_credential
 
 router = APIRouter(prefix="/providers", tags=["providers"])
 
@@ -164,14 +165,20 @@ async def create_credential(
         base_url = effective_base
 
     api_key = (payload.api_key or "").strip() or None
-    try:
-        adapter = build_provider(spec.name, api_key, base_url, settings)
-    except AppError as exc:
-        raise AppError(400, "provider_validation_failed", exc.message) from exc
-    try:
-        await adapter.validate_key()
-    except AppError as exc:
-        raise AppError(400, "provider_validation_failed", exc.message) from exc
+    if spec.kind == "embeddings":
+        try:
+            await validate_embedding_credential(spec.name, api_key, base_url, settings)
+        except AppError as exc:
+            raise AppError(400, "provider_validation_failed", exc.message) from exc
+    else:
+        try:
+            adapter = build_provider(spec.name, api_key, base_url, settings)
+        except AppError as exc:
+            raise AppError(400, "provider_validation_failed", exc.message) from exc
+        try:
+            await adapter.validate_key()
+        except AppError as exc:
+            raise AppError(400, "provider_validation_failed", exc.message) from exc
 
     ciphertext = SecretBox(settings.master_key_bytes).encrypt(
         api_key or "", org_id=str(context.org.id), provider=spec.name
@@ -215,10 +222,17 @@ async def validate_credential(
     api_key = SecretBox(settings.master_key_bytes).decrypt(
         credential.ciphertext, org_id=str(context.org.id), provider=credential.provider
     )
-    adapter = build_provider(credential.provider, api_key or None, credential.base_url, settings)
+    spec = get_spec(credential.provider)
     try:
-        await adapter.validate_key()
-        models = [model.id for model in await adapter.list_models()]
+        if spec.kind == "embeddings":
+            model_used = await validate_embedding_credential(
+                spec.name, api_key or None, credential.base_url, settings
+            )
+            models = [model_used]
+        else:
+            adapter = build_provider(spec.name, api_key or None, credential.base_url, settings)
+            await adapter.validate_key()
+            models = [model.id for model in await adapter.list_models()]
     except AppError as exc:
         credential.status = "invalid"
         await session.commit()

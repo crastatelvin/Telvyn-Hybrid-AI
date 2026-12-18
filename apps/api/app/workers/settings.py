@@ -42,11 +42,15 @@ async def cleanup_sessions(ctx: dict[str, Any]) -> int:
 
 
 async def ingest_document(ctx: dict[str, Any], version_id: str) -> dict[str, Any]:
-    """Arq job: parse, scan, chunk, embed, and index one document version."""
+    """Arq job: parse, scan, chunk, embed, and index one document version.
+
+    Embedder is None: process_version resolves the document workspace's
+    BYOK embedding credential (or the settings default) itself.
+    """
     return await process_version(
         ctx["sessionmaker"],
         ctx["storage"],
-        ctx["embedder"],
+        None,
         ctx["settings"],
         uuid.UUID(version_id),
     )

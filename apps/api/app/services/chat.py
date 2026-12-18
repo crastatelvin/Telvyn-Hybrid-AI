@@ -23,7 +23,7 @@ from app.schemas import MessageOut
 from app.services.crypto import SecretBox, SecretBoxError
 from app.services.providers.base import ChatMessage, ChatProvider, Usage
 from app.services.providers.registry import build_provider, get_spec
-from app.services.rag.embeddings import get_embedder
+from app.services.rag.embeddings import build_embedder
 from app.services.rag.retrieval import citation_to_dict, retrieve
 
 logger = logging.getLogger(__name__)
@@ -190,10 +190,13 @@ async def prepare_chat(
 
     citations: list[dict[str, Any]] = []
     if use_knowledge and settings.rag_enabled:
+        embedder = await build_embedder(
+            session, settings, org_id=org_id, workspace_id=workspace_id
+        )
         results = await retrieve(
             session,
             settings,
-            get_embedder(settings),
+            embedder,
             org_id=org_id,
             workspace_id=workspace_id,
             query=user_content,

@@ -22,7 +22,7 @@ from app.db import utcnow
 from app.errors import AppError, NotFoundError
 from app.models import Chunk, Document, DocumentVersion
 from app.services.rag.chunking import chunk_parsed
-from app.services.rag.embeddings import Embedder
+from app.services.rag.embeddings import Embedder, build_embedder
 from app.services.rag.parsers import parse_document
 from app.services.rag.scanning import scan_and_redact
 from app.services.rag.storage import ObjectStorage
@@ -205,7 +205,7 @@ async def _mark_failed(
 async def process_version(
     sessionmaker: async_sessionmaker[AsyncSession],
     storage: ObjectStorage,
-    embedder: Embedder,
+    embedder: Embedder | None,
     settings: Settings,
     version_id: uuid.UUID,
 ) -> dict[str, object]:
@@ -226,6 +226,12 @@ async def process_version(
             source_uri = document.uri
             fallback_name = Path(object_key).name
 
+        if embedder is None:
+            async with sessionmaker() as embed_session:
+                embedder = await build_embedder(
+                    embed_session, settings, org_id=org_id, workspace_id=workspace_id
+                )
+
         data = await storage.get(object_key)
         parsed = await asyncio.to_thread(parse_document, data, fallback_name, content_type)
 
@@ -244,7 +250,7 @@ async def process_version(
         if not drafts:
             raise AppError(422, "document_empty", "No indexable chunks could be produced from this file.")
 
-        embedding = await embedder.embed_texts([draft.content for draft in drafts])
+        embedding = await embedder.embed_texts([draft.content for draft in drafts], "document")
 
         async with sessionmaker() as session:
             version = await session.get(DocumentVersion, version_id)
