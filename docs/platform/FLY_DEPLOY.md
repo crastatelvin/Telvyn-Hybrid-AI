@@ -245,6 +245,39 @@ is present on the API app for the release command only; the app runtime never
 reads it. For high-sensitivity deployments, run migrations from a separate
 pipeline or secret scope instead.
 
+## Credential rotation
+
+Neon Object Storage credentials are scoped to a branch. Rotating one replaces
+its secret in place and returns the new values once; the credential
+`token_id` stays the same. For S3, the access key is the credential's
+`token_id` (e.g. `nak_live_...`), **not** the response's `api_token` field
+(`nt_live_...`); the secret is `s3_secret_access_key`. Then update the app
+secrets and let Fly restart the machine:
+
+```bash
+# Neon: rotate_credential(project_id, branch_id, token_id) via the Neon MCP
+# server or CLI; capture token_id and s3_secret_access_key.
+fly secrets set -a telvyn-api \
+  S3_ACCESS_KEY='nak_live_...' \
+  S3_SECRET_KEY='nsk_live_...'
+# A secret update restarts the machine. Wait for /ready, then re-run the
+# clean-upload/EICAR E2E: clean must be 201/indexed with exactly one new
+# object; EICAR must be 422 malware_detected with no new object.
+```
+
+If a Fly API token may have been exposed, revoke it and shred local copies:
+
+```bash
+fly tokens revoke supplied   # when FLY_API_TOKEN is the exposed token
+shred -u /path/to/secret/file
+```
+
+Never commit `.env` or print secret values. Rotate `TELVYN_MASTER_KEY` only
+with a re-encryption migration (see `SECURITY.md`). `MIGRATION_DATABASE_URL`
+is present on the API app for the release command only; the app runtime never
+reads it. For high-sensitivity deployments, run migrations from a separate
+pipeline or secret scope instead.
+
 ## Trial, machine limits, and payment method
 
 Fly's free trial allows three machines organization-wide, including stopped
