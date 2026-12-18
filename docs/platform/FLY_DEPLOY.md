@@ -10,10 +10,10 @@ a small always-on deployment.
 | Piece | Fly resource | Notes |
 |---|---|---|
 | Web | app `telvyn-web` (`apps/web/fly.toml`) | Next.js standalone on port 3000. `/api/*` is rewritten server-side to `http://telvyn-api.internal:8000` over Fly private networking, so cookies stay same-site. |
-| API + worker | app `telvyn-api` (`apps/api/fly.toml`) | Three process groups on one 1 GB VM: `app` (uvicorn, port 8000), `worker` (Arq), and `clamav` (embedded clamd on 127.0.0.1:3310). Release command runs `alembic upgrade head`. The worker stays on a separate 512 MB VM. |
-| Database | Managed Postgres `telvyn-db` | Developer plan, region `sin` (same convention as darexai-platform). `fly mpg attach` sets `DATABASE_URL`. pgvector is available on MPG. |
-| Cache/queue | Fly Redis `telvyn-redis` | Sets `REDIS_URL`; used for rate limiting and the Arq queue. |
-| Object storage | Tigris bucket `telvyn` | S3-compatible. `fly storage create` injects `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_ENDPOINT_URL_S3` secrets; the API settings accept both `S3_*` and `AWS_*` names. |
+| API + worker + clamd | app `telvyn-api` (`apps/api/fly.toml`) | One 2 GB VM (shared-cpu-1x) running uvicorn (port 8000), the Arq worker, and embedded clamd (127.0.0.1:3310) under `docker/supervise.sh`. A worker crash restarts only the worker; an API/clamd exit restarts the machine. The release command runs `/app/release.sh` (alembic as owner, then provision the runtime role). |
+| Database | External Neon Postgres (project `solitary-salad-30259986`, branch `br-shiny-cloud-bimmcnf1`, DB `telvyn`) | Direct compute endpoint. `MIGRATION_DATABASE_URL` is the owner URL; `DATABASE_URL` is a generated `telvyn_app` URL. Set `NEON_OWNER_URL` for `fly-deploy.sh`. pgvector is installed. |
+| Cache/queue | External Upstash Redis (`REDIS_URL`, `rediss://`) | Rate limiting and the Arq queue. |
+| Object storage | Neon Object Storage bucket `telvyn` (S3-compatible) | `S3_ENDPOINT`, `S3_ACCESS_KEY`, and `S3_SECRET_KEY` are app secrets; the deploy script skips Tigris when an external endpoint is configured. |
 
 Region is `sin` because that is what this Fly account offers closest to the
 operator (see `darexai-platform/fly.toml`). Override with `FLY_REGION`.
@@ -24,19 +24,22 @@ operator (see `darexai-platform/fly.toml`). Override with `FLY_REGION`.
 
 ## ClamAV on Fly
 
-The API image includes the ClamAV daemon and runs it as the `clamav` process
-group on the same 1 GB VM as the API, listening on loopback port 3310. The
-daemon refreshes signatures at startup and every 6 hours. Scanning is
-fail-closed, so uploads return `503 malware_scanner_unavailable` until the
+The API image installs both Debian packages `clamav` (CLI/freshclam) and
+`clamav-daemon` (the `clamd` binary; installing only `clamav` leaves the
+supervisor with no daemon and crash-loops the machine). The supervisor
+(`docker/supervise.sh`) runs clamd, uvicorn, and the Arq worker on one 2 GB
+VM (shared-cpu-1x), with clamd listening on loopback port 3310. Clamd needs
+~650 MB for its signature database, so the VM must be 2 GB; a 1 GB VM gets
+clamd OOM-killed. Signatures refresh at startup and every 6 hours. Scanning
+is fail-closed, so uploads return `503 malware_scanner_unavailable` until the
 first signature refresh finishes (usually 1-3 minutes); the API itself starts
 immediately. This is different from Compose, which uses the separate `clamav`
 service and does not run the embedded daemon.
 
-The app VM is 1 GB (shared-cpu-1x) because clamd and uvicorn share it; the
-worker VM stays at 512 MB. If clamd cannot start (for example, a corrupted
-signature database), uploads fail closed and `fly logs -a telvyn-api` shows
-the daemon error; restart the machine or redeploy after clearing
-`/var/lib/clamav`.
+If clamd cannot start or is OOM-killed, uploads fail closed and
+`fly logs -a telvyn-api` shows the daemon error or the OOM kill; restart the
+machine or redeploy after clearing `/var/lib/clamav`. A worker crash no
+longer takes the API down: the supervisor restarts only the Arq worker.
 
 To verify scanning end to end after deploy: register an account, upload a
 small text file (expect success), then upload an EICAR test string (expect
@@ -70,10 +73,13 @@ On Fly the two credentials are separate secrets:
   run, so re-running rotates the runtime password and re-applies grants.
 
 `apps/api/fly.toml` runs both steps per release, in order, before new machines
-start:
+start. `release_command` is the executable `/app/release.sh` (Fly does not run
+release commands through a shell, so a chained string would be passed to
+alembic as arguments):
 
 ```
-alembic upgrade head && python -m app.cli.provision_runtime_role
+alembic upgrade head
+python -m app.cli.provision_runtime_role
 ```
 
 `app.cli.provision_runtime_role` (with `DATABASE_URL` = runtime URL and
@@ -117,35 +123,55 @@ infra/scripts/fly-deploy.sh                # provision + secrets + deploy + veri
 infra/scripts/fly-deploy.sh --skip-resources   # redeploy code only
 ```
 
-The script is idempotent: existing apps/cluster/redis are reused, `mpg attach`
-is re-run harmlessly, and secrets are uploaded without printing values
-(`infra/scripts/fly_secrets.py`). Each run also rebuilds the runtime URL with a
-new `telvyn_app` password and imports both database URLs, so the release command
-provisions/grants the runtime role with the current password. Builds use Fly's
-remote builders
-(`fly deploy --remote-only`), so no local Docker or Kiri is needed; drop the
-flag only if you prefer local builds (Kiri's docker shim works:
-`DOCKER_HOST=unix:///run/kiri/docker.sock`).
+The script is idempotent: existing apps are reused, and secrets are uploaded
+without printing values (`infra/scripts/fly_secrets.py`). With `NEON_OWNER_URL`
+set it uses the direct Neon endpoint, derives a `telvyn_app` URL with a fresh
+password, and imports both `DATABASE_URL` and `MIGRATION_DATABASE_URL`; with
+`REDIS_URL` and `S3_ENDPOINT`/`S3_ACCESS_KEY`/`S3_SECRET_KEY` set it skips Fly
+Managed Postgres/Redis/Tigris and uses the external services. Each run also
+rebuilds the runtime URL and imports both database URLs, so the release command
+provisions/grants the runtime role with the current password. HA is off by
+default (`FLY_HA=false`) because the free trial caps the org at three machines.
 
-Equivalent manual steps:
+Set e.g.:
+
+```bash
+export NEON_OWNER_URL='postgresql://telvyn_owner:...@ep-...-ap-southeast-1.aws.neon.tech/telvyn?sslmode=require'
+export REDIS_URL='rediss://default:...@daring-egret-214522.upstash.io:6379/0'
+export S3_ENDPOINT='https://br-shiny-cloud-bimmcnf1.storage...neon.tech'
+export S3_ACCESS_KEY='nak_live_...'
+export S3_SECRET_KEY='nsk_live_...'
+./infra/scripts/fly-deploy.sh
+```
+
+Builds use Fly's remote builders (`fly deploy --remote-only`), so no local
+Docker or Kiri is needed; drop the flag only if you prefer local builds (Kiri's
+docker shim works: `DOCKER_HOST=unix:///run/kiri/docker.sock`).
+
+Equivalent manual steps (external Neon/Upstash/Neon S3):
 
 ```bash
 fly apps create telvyn-api --region sin
 fly apps create telvyn-web --region sin
-fly mpg create --name telvyn-db --region sin --plan Developer
-fly mpg attach telvyn-db --app telvyn-api   # prints the owner connection string — don't log it
-# The deploy script instead attaches under a temporary variable, sets
-# MIGRATION_DATABASE_URL (owner) and a generated DATABASE_URL (telvyn_app), and
-# removes the temporary secret. The API release command runs migrations as the
-# owner, then provisions/grants telvyn_app. Manual equivalent: after the first
-# deploy, set MIGRATION_DATABASE_URL=<owner URL> and DATABASE_URL=<telvyn_app URL>.
-fly redis create --name telvyn-redis --region sin --disable-eviction --no-replicas
-fly secrets set -a telvyn-api REDIS_URL="$(fly redis status telvyn-redis | grep -oE 'rediss?://[^ ]+' | head -1)"
-fly storage create --app telvyn-api --name telvyn --yes   # prints credentials — don't log them
+fly secrets set -a telvyn-api \
+  DATABASE_URL='postgresql+asyncpg://telvyn_app:...@ep-.../telvyn?ssl=require' \
+  MIGRATION_DATABASE_URL='postgresql://telvyn_owner:...@ep-.../telvyn?sslmode=require'
+fly secrets set -a telvyn-api REDIS_URL='rediss://default:...@daring-egret-214522.upstash.io:6379/0'
+fly secrets set -a telvyn-api \
+  S3_BUCKET=telvyn \
+  S3_ENDPOINT='https://br-shiny-cloud-bimmcnf1.storage...neon.tech' \
+  S3_REGION=ap-southeast-1 \
+  S3_ACCESS_KEY='nak_live_...' \
+  S3_SECRET_KEY='nsk_live_...'
 python3 infra/scripts/fly_secrets.py --app telvyn-api
-(cd apps/api && fly deploy -a telvyn-api --remote-only)
-(cd apps/web && fly deploy -a telvyn-web --remote-only)
+(cd apps/api && fly deploy -a telvyn-api --remote-only --ha=false)
+(cd apps/web && fly deploy -a telvyn-web --remote-only --ha=false)
 ```
+
+The deploy script does not destroy the old API machine, so a redeploy while the
+org is at the machine limit fails. Destroy the current `telvyn-api` machine
+first (manual pattern): `fly machine destroy <id> -a telvyn-api --force`, then
+deploy. This keeps the API at one machine and leaves the other apps untouched.
 
 ## Verify
 
@@ -157,8 +183,20 @@ fly status -a telvyn-api
 fly logs -a telvyn-api
 ```
 
-Then open `https://telvyn-web.fly.dev`, register the first account (owner of a
-new org), and add provider keys under **Settings → Providers**. There is no
+Live API E2E on Fly (Neon Postgres/Upstash/Neon S3, 2 GB VM, embedded clamd):
+a clean Markdown upload returned `201` with `status=indexed` and stored one
+object under the org/workspace/sha prefix in the `telvyn` bucket; the same
+workspace's EICAR upload returned `422 malware_detected`
+("Eicar-Test-Signature FOUND") and created no object. `/api/v1/health` and
+`/api/v1/ready` return 200 (database ok, redis ok, 27 providers). Login was
+also fixed to use the system scope under RLS (previously `401 no_org` on Neon).
+
+The web app is not deployed in this workspace yet: the org is at the
+three-machine free-trial limit (API + the two other live apps), so
+`telvyn-web` cannot get a machine until a payment method is attached or the
+limit is raised. Do not point users at the web URL until then. Once it is
+deployed, open `https://telvyn-web.fly.dev`, register the first account
+(owner of a new org), and add provider keys under **Settings → Providers**. There is no
 local Ollama on Fly by default: chat/embeddings fall back to BYOK keys or the
 labelled lexical-hash embedding fallback (`TELVYN_EMBEDDING_FALLBACK=hash`).
 BYOK embeddings/rerankers (OpenAI, Azure, Gemini, Cohere, Voyage, Jina,
@@ -196,10 +234,9 @@ Set on `telvyn-api` by `fly_secrets.py` (plus fly-managed ones):
 |---|---|
 | `TELVYN_SECRET_KEY`, `TELVYN_MASTER_KEY` | repo `.env` (generated) |
 | `DATABASE_URL` | runtime `telvyn_app` role; password generated by `fly-deploy.sh` |
-| `MIGRATION_DATABASE_URL` | owner/admin URL from `fly mpg attach`; read only by the release command |
-| `REDIS_URL` | `fly redis create/attach` |
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL_S3` | `fly storage create` (Tigris) |
-| `S3_BUCKET=telvyn`, `S3_ENDPOINT=https://t3.storage.dev`, `S3_REGION=auto` | script |
+| `MIGRATION_DATABASE_URL` | Neon owner URL; read only by the release command |
+| `REDIS_URL` | external Upstash `rediss://` URL |
+| `S3_BUCKET=telvyn`, `S3_ENDPOINT=<Neon object endpoint>`, `S3_REGION=ap-southeast-1`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` | Neon Object Storage credential; script |
 | `TELVYN_ENV=production`, `TELVYN_COOKIE_SECURE=true`, `TELVYN_AUTO_CREATE_TABLES=false`, `TELVYN_WEB_ORIGIN=https://telvyn-web.fly.dev` | script / `fly.toml` `[env]` |
 
 Never commit `.env` or print secret values. Rotate `TELVYN_MASTER_KEY` only
@@ -207,6 +244,19 @@ with a re-encryption migration (see `SECURITY.md`). `MIGRATION_DATABASE_URL`
 is present on the API app for the release command only; the app runtime never
 reads it. For high-sensitivity deployments, run migrations from a separate
 pipeline or secret scope instead.
+
+## Trial, machine limits, and payment method
+
+Fly's free trial allows three machines organization-wide, including stopped
+machines in other apps and release machines, and stops trial machines after
+5 minutes unless a credit card is attached (`fly.io/trial`). This deployment
+uses one API machine; `nexus-research-crastatelvin` and `darexai-platform`
+each have a stopped machine and must not be destroyed (they are live/needed).
+The web app needs a fourth slot, so the full `fly-deploy.sh` cannot finish
+until the limit is raised or a payment method is added. To keep the API alive
+beyond the trial, attach a payment method in the Fly dashboard; otherwise the
+machine stops and the API returns 503/connection errors. The 2 GB memory
+selection and HA=false are deliberate for this constraint.
 
 ## Update and rollback
 

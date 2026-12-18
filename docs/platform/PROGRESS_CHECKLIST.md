@@ -121,9 +121,9 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 
 ## Phase 5 — Hardening and operations
 
-- [x] Postgres RLS policies on all tenant tables (per-transaction SET LOCAL; policies on every org_id table, orgs, and memberships; registration/maintenance use a separate system scope request input cannot select; the runtime role must be non-superuser and non-owner). The RLS system flag is set inside Alembic's transaction; setting it before began a separate transaction that rolled back, so migrations reported success while leaving zero tables
+- [x] Postgres RLS policies on all tenant tables (per-transaction SET LOCAL; policies on every org_id table, orgs, and memberships; registration/maintenance use a separate system scope request input cannot select; the runtime role must be non-superuser and non-owner); login now uses the system scope for the user/membership lookup, with a regression test in the PostgreSQL RLS suite). The RLS system flag is set inside Alembic's transaction; setting it before began a separate transaction that rolled back, so migrations reported success while leaving zero tables
 - [x] Runtime-role separation and provisioning (`MIGRATION_DATABASE_URL` owner vs `DATABASE_URL` limited `telvyn_app`; release command `alembic upgrade head && python -m app.cli.provision_runtime_role`; provisioning creates/alters the role with NOSUPERUSER/NOCREATEDB/NOCREATEROLE/NOBYPASSRLS, grants DML/sequences and default privileges, refuses shared-owner/different-target/non-Postgres, and verifies ownership privileges; deploy script splits the MPG URL, generates the runtime password, imports both secrets, and rotates the runtime password on re-run; CI `rls` job creates the role without grants, migrates as the owner through `MIGRATION_DATABASE_URL`, provisions, then runs RLS as the limited role)
-- [x] Virus scanning for uploads (ClamAV via INSTREAM; fail-closed when enabled; required in production; optional `none` for dev)
+- [x] Virus scanning for uploads (ClamAV via INSTREAM; fail-closed when enabled; required in production; optional `none` for dev). Fly embeds clamd via the `clamav-daemon` package on a 2 GB VM under the supervisor; a worker crash no longer restarts the machine. Live clean 201/indexed and EICAR 422 `malware_detected` with no object verified.
 - [x] Redis-backed distributed rate limits (existing backend) and per-workspace quotas (document count + storage, enforced before storage)
 - [x] Retention policies and data export/delete (audit retention purge job; workspace zip export with documents + conversations; full workspace deletion with object cleanup)
 - [x] SSRF egress policy and DNS rebinding protection (base-URL/fetch guards, per-hop re-validation, and DNS-pinned connections that validate once then connect to the validated IP; provider traffic still recommended through a forward proxy with connection pinning)
@@ -151,14 +151,15 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Check | Result |
 |---|---|
 | Python syntax/compile | passed (`compileall app tests migrations`) |
-| API test suite | passed (148 passed, 0 skipped with `TELVYN_TEST_POSTGRES_URL` against the repaired local `telvyn_prov`: 22 tables, revision `c1e7a4f9b2d6`; 147 passed, 1 skipped on SQLite-only runs; Python 3.14.10, incl. RAG, provider-gateway, BYOK embedding/rerank, agent runtime, sandbox, hardening, runtime-role provisioning guardrails, and observability suites; pypdf 6.21.4 and cryptography 50.0.2). Neo4j driver aligned to the pinned 5.26.0 and the full suite re-run green |
+| API test suite | passed (149 passed, 1 skipped on SQLite-only runs; with `TELVYN_TEST_POSTGRES_URL` against the repaired local `telvyn_rls`/`telvyn_prov` the RLS suite also passes; Python 3.14, incl. RAG, provider-gateway, BYOK embedding/rerank, agent runtime, sandbox, hardening, runtime-role provisioning guardrails, observability, and the new login-under-RLS and S3-client-config regression tests). ruff clean on all changed files |
 | Hardening tests | passed (15 tests: ClamAV clean/detection/unavailable, document+storage quotas, dedupe bypass, export contents, workspace deletion + object cleanup, retention purge, DNS-pinned egress incl. per-hop redirect revalidation, and code-sandbox isolation) |
 | ClamAV E2E uploads | passed against the real clamd (127.0.0.1:3310, signatures refreshed): clean 120-line Markdown → `201` with `status=indexed` and 5 chunks; EICAR test string → `422 malware_detected` ("Eicar-Signature FOUND"); scanner-down behavior is covered by the 503 unit test. Ran with `TELVYN_MALWARE_SCANNER=clamav` against the local API |
+| Live Fly API E2E | passed on `telvyn-api` (Neon Postgres, Upstash Redis, Neon Object Storage, 2 GB VM, embedded clamd): clean upload `201` with `status=indexed` and exactly one new object in the `telvyn` bucket; EICAR upload `422 malware_detected` with zero new objects; `/health` and `/ready` 200 (database ok, redis ok, 27 providers). The first attempts exposed and verified fixes for: missing `clamav-daemon` (clamd not found), clamd OOM on a 1 GB VM, botocore `addressing_style` TypeError (500), arq's 1 s Redis connect timeout killing the worker (supervisor now restarts only the worker), and login `no_org` under RLS (system scope) |
 | Backup verifier | tested (synthetic valid archive passes; invalid dump magic rejected with exit 1); no live Postgres/age in this workspace, so the full restore drill remains outstanding |
 | API lint | passed (`ruff check app tests migrations`) |
 | Web lint | passed (`next lint`) |
 | Web typecheck | passed (`tsc --noEmit`) |
-| Web production build | passed (Next.js 15.5.31, 8 routes incl. premium landing `/` and `/documents`; lint + typecheck clean) |
+| Web production build | passed (Next.js 15.5.31, 9 routes incl. premium landing `/` and `/documents`; `next lint`, `tsc --noEmit`, and `next build` all clean) |
 | Alembic round-trip (SQLite) | passed (upgrade → downgrade → upgrade, incl. RAG migration; `alembic check` clean) |
 | Alembic round-trip (Postgres) | passed (upgrade → downgrade base → upgrade with the RLS migration; 19 forced-RLS tables, 22 policies); re-verified after the transaction fix on a fresh database (22 tables persist) |
 | PostgreSQL RLS | passed against local Postgres 18 with a non-superuser, non-owner app role: cross-tenant insert rejected, cross-tenant update/delete affect 0 rows, no-tenant reads return 0 rows, API cross-tenant reads 404, and registration works under the system scope. The split sequence was reproduced locally on a repaired `telvyn_prov` (role created without grants → owner migration via `MIGRATION_DATABASE_URL` → provisioning → RLS pass; 22 tables) and the CI `rls` job runs it; the SQLite suite skips it |
@@ -173,6 +174,14 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 Update this table after each verification run.
 
 ---
+
+## Fly deployment status (2026-12-18)
+
+- API `telvyn-api` is deployed and healthy on Fly: one 2 GB machine running uvicorn, the Arq worker, and embedded clamd under `docker/supervise.sh`, with Neon Postgres (owner migration URL + `telvyn_app` runtime URL), Upstash Redis, and Neon Object Storage. `/health` and `/ready` return 200; the clean/EICAR upload E2E passes.
+- Fixes landed in commits `34a7e85`, `63c3477`, `b953525`, and `28cb90a`: `clamav-daemon` package, worker Redis connect timeout/retries with worker-only restarts, S3 path-style config, and login system scope under RLS. The API machine is 2 GB to avoid clamd OOM.
+- Web `telvyn-web` is **not** deployed: the org is at the three-machine free-trial limit (API + the stopped machines of `nexus-research-crastatelvin` and `darexai-platform`). Those apps/machines were left untouched per the user's instruction. The web needs a payment method/limit increase or another approved slot.
+- Fly trial machines stop after 5 minutes without a credit card (`fly.io/trial`); attach a payment method to keep the API always-on. The full `fly-deploy.sh` also needs the fourth machine slot for the web.
+- Local commits are not pushed; the branch `feat/production-platform` has the production fixes. Rotate the Fly API token and Neon storage credential used during this session, then shred the temporary secret files.
 
 ## Immediate user actions for the legacy deployment
 

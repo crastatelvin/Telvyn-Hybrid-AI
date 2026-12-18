@@ -53,6 +53,8 @@ primary_region = "sin"
 
 [[vm]]
   # One machine for the API, worker, and clamd (see docker/supervise.sh).
+  # ClamAV's signature database needs ~650MB on its own, so the machine needs
+  # 2GB to run uvicorn and the Arq worker alongside it without OOM kills.
   processes = ["app"]
   size = "shared-cpu-1x"
-  memory = "1gb"
+  memory = "2gb"
