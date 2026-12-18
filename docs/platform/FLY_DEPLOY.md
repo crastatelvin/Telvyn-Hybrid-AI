@@ -10,7 +10,7 @@ a small always-on deployment.
 | Piece | Fly resource | Notes |
 |---|---|---|
 | Web | app `telvyn-web` (`apps/web/fly.toml`) | Next.js standalone on port 3000. `/api/*` is rewritten server-side to `http://telvyn-api.internal:8000` over Fly private networking, so cookies stay same-site. |
-| API + worker | app `telvyn-api` (`apps/api/fly.toml`) | Two process groups: `app` (uvicorn, port 8000) and `worker` (Arq). Release command runs `alembic upgrade head`. |
+| API + worker | app `telvyn-api` (`apps/api/fly.toml`) | Three process groups on one 1 GB VM: `app` (uvicorn, port 8000), `worker` (Arq), and `clamav` (embedded clamd on 127.0.0.1:3310). Release command runs `alembic upgrade head`. The worker stays on a separate 512 MB VM. |
 | Database | Managed Postgres `telvyn-db` | Developer plan, region `sin` (same convention as darexai-platform). `fly mpg attach` sets `DATABASE_URL`. pgvector is available on MPG. |
 | Cache/queue | Fly Redis `telvyn-redis` | Sets `REDIS_URL`; used for rate limiting and the Arq queue. |
 | Object storage | Tigris bucket `telvyn` | S3-compatible. `fly storage create` injects `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_ENDPOINT_URL_S3` secrets; the API settings accept both `S3_*` and `AWS_*` names. |
@@ -22,6 +22,27 @@ operator (see `darexai-platform/fly.toml`). Override with `FLY_REGION`.
 > machine time can bill. Machines auto-stop (`min_machines_running = 0`) to
 > keep idle cost near zero. Check `fly billing` after provisioning.
 
+## ClamAV on Fly
+
+The API image includes the ClamAV daemon and runs it as the `clamav` process
+group on the same 1 GB VM as the API, listening on loopback port 3310. The
+daemon refreshes signatures at startup and every 6 hours. Scanning is
+fail-closed, so uploads return `503 malware_scanner_unavailable` until the
+first signature refresh finishes (usually 1-3 minutes); the API itself starts
+immediately. This is different from Compose, which uses the separate `clamav`
+service and does not run the embedded daemon.
+
+The app VM is 1 GB (shared-cpu-1x) because clamd and uvicorn share it; the
+worker VM stays at 512 MB. If clamd cannot start (for example, a corrupted
+signature database), uploads fail closed and `fly logs -a telvyn-api` shows
+the daemon error; restart the machine or redeploy after clearing
+`/var/lib/clamav`.
+
+To verify scanning end to end after deploy: register an account, upload a
+small text file (expect success), then upload an EICAR test string (expect
+`422 malware_detected`). EICAR is the standard harmless antivirus test file,
+not real malware.
+
 ## Prerequisites
 
 - flyctl: `~/.fly/bin/flyctl` (v0.5.34 on this workstation) or on `PATH`.
@@ -30,6 +51,37 @@ operator (see `darexai-platform/fly.toml`). Override with `FLY_REGION`.
   `cp .env.example .env && python3 infra/scripts/generate_secrets.py`.
   Back `TELVYN_MASTER_KEY` up separately — losing it makes stored BYOK
   credentials unrecoverable.
+
+## Role separation and RLS
+
+PostgreSQL row-level security is enforced on every tenant table. The role the
+API connects as must **not** be a superuser and must **not own** the tables;
+otherwise `FORCE ROW LEVEL SECURITY` would not constrain it. Migrations run as
+the owner or an admin role, and the API runs as a limited role with DML grants.
+If a single non-superuser owner role is used, `migrations/env.py` sets
+`telvyn.system=on` for the migration connection only; the API never sets it.
+
+Minimum runtime grants (after migrations):
+
+```sql
+GRANT USAGE ON SCHEMA public TO telvyn_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO telvyn_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO telvyn_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE <owner> IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO telvyn_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE <owner> IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO telvyn_app;
+```
+
+If the migration role is not a superuser and pgvector is not installed as a
+trusted extension, create the extension once as the admin before the first
+deploy: `CREATE EXTENSION IF NOT EXISTS vector;`.
+
+CI runs `apps/api/tests/test_rls.py` against a non-superuser, non-owner runtime
+role (`.github/workflows/ci.yml`, job `rls`); the test is skipped on SQLite and
+in local runs without `TELVYN_TEST_POSTGRES_URL`. The test proves that a tenant
+cannot see or write another tenant's rows even when queried directly, and that
+a request with no tenant sees nothing.
 
 ## One-shot deploy
 
