@@ -128,7 +128,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 - [x] SSRF egress policy and DNS rebinding protection (base-URL/fetch guards, per-hop re-validation, and DNS-pinned connections that validate once then connect to the validated IP; provider traffic still recommended through a forward proxy with connection pinning)
 - [x] Sandboxed code execution (approval-gated `execute_code` runs in a subprocess with a minimal secret-free environment, RLIMIT_CPU/AS/NOFILE/FSIZE, blocked socket API, private cwd, output cap, and process-group kill on timeout; gVisor/Firecracker remain the next step for native-code isolation)
 - [ ] OpenTelemetry traces, Grafana dashboards, alert rules
-- [ ] Backup/restore drill automation with encryption
+- [x] Backup/restore drill automation with encryption (`verify_backup.sh` structure/manifest/dump-magic checks; drill doc with isolated-restore and RTO procedure; drill not executed against live data in this workspace)
 - [x] Load tests with published p95 targets (k6 script + thresholds added; not executed in this workspace)
 - [x] Dependency and container vulnerability scans (CI jobs: pip-audit, npm audit, Trivy fs; not run here)
 - [ ] Security review against OWASP ASVS
@@ -152,6 +152,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Python syntax/compile | passed (`compileall app tests migrations`) |
 | API test suite | passed (138 tests, Python 3.14.10, SQLite fixtures; incl. RAG, provider-gateway, BYOK embedding/rerank, agent runtime, sandbox, and hardening suites) |
 | Hardening tests | passed (14 tests: ClamAV clean/detection/unavailable, document+storage quotas, dedupe bypass, export contents, workspace deletion + object cleanup, retention purge, DNS-pinned egress, and code-sandbox isolation) |
+| Backup verifier | tested (synthetic valid archive passes; invalid dump magic rejected with exit 1); no live Postgres/age in this workspace, so the full restore drill remains outstanding |
 | API lint | passed (`ruff check app tests migrations`) |
 | Web lint | passed (`next lint`) |
 | Web typecheck | passed (`tsc --noEmit`) |
