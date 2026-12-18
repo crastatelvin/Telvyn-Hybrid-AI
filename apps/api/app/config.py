@@ -8,7 +8,7 @@ from __future__ import annotations
 import base64
 from functools import lru_cache
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _INSECURE_MARKERS = ("change-me", "changeme", "secret", "password")
@@ -73,10 +73,12 @@ class Settings(BaseSettings):
     # "auto" backend uses S3 when credentials are set, otherwise local disk.
     storage_backend: str = Field("auto", alias="TELVYN_STORAGE_BACKEND")
     local_storage_dir: str = Field(".local-objects", alias="TELVYN_LOCAL_STORAGE_DIR")
-    s3_endpoint: str | None = Field(None, alias="S3_ENDPOINT")
+    s3_endpoint: str | None = Field(
+        None, validation_alias=AliasChoices("S3_ENDPOINT", "AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL")
+    )
     s3_public_endpoint: str | None = Field(None, alias="S3_PUBLIC_ENDPOINT")
-    s3_access_key: str = Field("", alias="S3_ACCESS_KEY")
-    s3_secret_key: str = Field("", alias="S3_SECRET_KEY")
+    s3_access_key: str = Field("", validation_alias=AliasChoices("S3_ACCESS_KEY", "AWS_ACCESS_KEY_ID"))
+    s3_secret_key: str = Field("", validation_alias=AliasChoices("S3_SECRET_KEY", "AWS_SECRET_ACCESS_KEY"))
     s3_bucket: str = Field("telvyn", alias="S3_BUCKET")
     s3_region: str = Field("us-east-1", alias="S3_REGION")
     s3_use_ssl: bool = Field(False, alias="S3_USE_SSL")

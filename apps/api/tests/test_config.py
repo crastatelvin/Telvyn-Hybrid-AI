@@ -21,6 +21,21 @@ def make_settings(**overrides) -> Settings:
     return Settings(**values)
 
 
+def test_aws_env_aliases_feed_s3_settings(monkeypatch) -> None:
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAEXAMPLEKEY")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "example-secret-value")
+    monkeypatch.setenv("AWS_ENDPOINT_URL_S3", "https://t3.storage.dev")
+    settings = Settings(
+        _env_file=None,
+        TELVYN_SECRET_KEY=SECRET,
+        TELVYN_MASTER_KEY=MASTER,
+        TELVYN_ENV="test",
+    )
+    assert settings.s3_access_key == "AKIAEXAMPLEKEY"
+    assert settings.s3_secret_key == "example-secret-value"
+    assert settings.s3_endpoint == "https://t3.storage.dev"
+
+
 def test_empty_cookie_domain_becomes_none() -> None:
     assert make_settings(TELVYN_COOKIE_DOMAIN="").cookie_domain is None
 
