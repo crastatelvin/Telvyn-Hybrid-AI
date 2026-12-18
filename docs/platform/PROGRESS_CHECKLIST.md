@@ -1,7 +1,7 @@
 # Telvyn Production Platform — Progress Checklist
 
 Status legend: `[x]` done and verified, `[~]` implemented but needs external verification, `[ ]` not started.
-Last updated: 2026-12-18 (Phase 3 committed)
+Last updated: 2026-12-18 (Phase 3 + Phase 4 committed)
 
 This checklist is the delivery contract. An item is only `[x]` when the code exists, runs, and has a test or a manual verification recorded in this repository.
 
@@ -110,12 +110,12 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 
 ## Phase 4 — Graph RAG
 
-- [ ] Ontology and schema validation
-- [ ] Structured extraction from repositories/manifests
-- [ ] LLM extraction with JSON schema and confidence
-- [ ] Entity resolution and merge review
-- [ ] Neo4j Community profile (AGE fallback)
-- [ ] Entity linking + neighborhood retrieval
+- [x] Ontology and schema validation (9 entity types, 7 edge types, confidence/review tiers)
+- [x] Structured extraction from repositories/manifests (YAML/K8s, ownership patterns)
+- [x] LLM extraction with JSON schema and confidence (strict schema, structured fallback)
+- [x] Entity resolution and merge review (canonical keys, alias overlap, merges, review queue)
+- [x] Neo4j Community profile (AGE relational fallback; both behind GraphStore interface)
+- [x] Entity linking + neighborhood retrieval (query-term linking, 1-2 hop BFS, pathfinding)
 - [ ] Graph explorer UI with provenance
 - [ ] Graph evaluation subset proving lift over hybrid baseline
 
