@@ -24,7 +24,7 @@ from app.security import mask_secret
 from app.services.audit import record_audit
 from app.services.crypto import SecretBox
 from app.services.net import validate_outbound_base_url
-from app.services.providers.registry import SPECS, build_provider, get_spec
+from app.services.providers.registry import SPECS, build_provider, get_spec, is_chat_spec
 
 router = APIRouter(prefix="/providers", tags=["providers"])
 
@@ -47,6 +47,7 @@ async def catalog(context: ContextDep, session: SessionDep) -> list[ProviderCata
         ProviderCatalogItem(
             name=spec.name,
             label=spec.label,
+            kind=spec.kind,
             requires_key=spec.requires_key,
             default_base_url=spec.default_base_url,
             docs_url=spec.docs_url,
@@ -100,6 +101,8 @@ async def provider_options(
         if credential.provider in choices:
             continue
         spec = get_spec(credential.provider)
+        if not is_chat_spec(spec):
+            continue
         models = list(spec.models)
         choices[credential.provider] = ProviderOption(
             provider=spec.name,
@@ -110,16 +113,17 @@ async def provider_options(
             source="workspace" if credential.workspace_id else "org",
         )
 
-    if "ollama" not in choices:
-        spec = get_spec("ollama")
-        choices["ollama"] = ProviderOption(
-            provider="ollama",
-            label="Ollama (local)",
-            credential_id=None,
-            models=list(spec.models),
-            default_model=settings.default_model,
-            source="local",
-        )
+    for local_name in ("ollama", "lmstudio", "llamacpp"):
+        if local_name not in choices:
+            spec = get_spec(local_name)
+            choices[local_name] = ProviderOption(
+                provider=spec.name,
+                label=spec.label,
+                credential_id=None,
+                models=list(spec.models),
+                default_model=settings.default_model if local_name == "ollama" else spec.default_model,
+                source="local",
+            )
     return list(choices.values())
 
 
@@ -143,9 +147,9 @@ async def create_credential(
     if spec.name == "ollama":
         base_url = None
     else:
-        if spec.name == "custom" and not (payload.base_url or "").strip():
-            raise AppError(400, "base_url_required", "A custom provider needs a base URL.")
         effective_base = (payload.base_url or spec.default_base_url).strip().rstrip("/")
+        if not effective_base:
+            raise AppError(400, "base_url_required", f"{spec.label} needs a base URL.")
         await validate_outbound_base_url(
             effective_base,
             allow_private=settings.allow_private_provider_urls,

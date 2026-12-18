@@ -114,6 +114,7 @@ export type ProviderOption = {
 export type ProviderCatalogItem = {
   name: string;
   label: string;
+  kind: string;
   requires_key: boolean;
   default_base_url: string;
   docs_url: string;

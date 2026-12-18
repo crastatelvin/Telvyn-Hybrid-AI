@@ -141,7 +141,7 @@ async def prepare_chat(
     credential = await resolve_credential(
         session, org_id=org_id, workspace_id=workspace_id, provider=provider
     )
-    if credential is None and provider != "ollama":
+    if credential is None and spec.requires_key:
         raise AppError(
             400,
             "provider_not_configured",

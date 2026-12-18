@@ -124,6 +124,7 @@ class ChatRequest(BaseModel):
 class ProviderCatalogItem(BaseModel):
     name: str
     label: str
+    kind: str
     requires_key: bool
     default_base_url: str
     docs_url: str

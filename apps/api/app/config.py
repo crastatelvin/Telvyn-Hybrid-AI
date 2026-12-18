@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     default_provider: str = Field("ollama", alias="TELVYN_DEFAULT_PROVIDER")
     default_model: str = Field("llama3.2:3b", alias="TELVYN_DEFAULT_MODEL")
     ollama_base_url: str = Field("http://localhost:11434", alias="OLLAMA_BASE_URL")
+    lmstudio_base_url: str = Field("http://localhost:1234/v1", alias="LMSTUDIO_BASE_URL")
+    llamacpp_base_url: str = Field("http://localhost:8080/v1", alias="LLAMACPP_BASE_URL")
+    azure_openai_api_version: str = Field("2024-10-21", alias="AZURE_OPENAI_API_VERSION")
+    bedrock_region: str = Field("us-east-1", validation_alias=AliasChoices("AWS_REGION", "AWS_DEFAULT_REGION"))
     provider_timeout_seconds: float = Field(90.0, alias="TELVYN_PROVIDER_TIMEOUT_SECONDS")
     allow_private_provider_urls: bool = Field(False, alias="TELVYN_ALLOW_PRIVATE_PROVIDER_URLS")
 

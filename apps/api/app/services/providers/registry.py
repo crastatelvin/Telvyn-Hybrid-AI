@@ -5,7 +5,9 @@ from __future__ import annotations
 from app.config import Settings
 from app.errors import AppError
 from app.services.providers.anthropic import AnthropicProvider
+from app.services.providers.azure import AzureOpenAIProvider
 from app.services.providers.base import ChatProvider, ProviderSpec
+from app.services.providers.cohere import CohereProvider
 from app.services.providers.gemini import GeminiProvider
 from app.services.providers.ollama import OllamaProvider
 from app.services.providers.openai_compat import OpenAICompatibleProvider
@@ -128,6 +130,107 @@ SPECS: tuple[ProviderSpec, ...] = (
         default_model="sonar",
     ),
     ProviderSpec(
+        name="cerebras",
+        label="Cerebras",
+        kind="openai",
+        default_base_url="https://api.cerebras.ai/v1",
+        docs_url="https://cloud.cerebras.ai",
+        models=("llama-3.3-70b", "llama3.1-8b"),
+        default_model="llama-3.3-70b",
+    ),
+    ProviderSpec(
+        name="sambanova",
+        label="SambaNova",
+        kind="openai",
+        default_base_url="https://api.sambanova.ai/v1",
+        docs_url="https://cloud.sambanova.ai",
+        models=("Meta-Llama-3.3-70B-Instruct", "Meta-Llama-3.1-8B-Instruct"),
+        default_model="Meta-Llama-3.3-70B-Instruct",
+    ),
+    ProviderSpec(
+        name="hyperbolic",
+        label="Hyperbolic",
+        kind="openai",
+        default_base_url="https://api.hyperbolic.xyz/v1",
+        docs_url="https://app.hyperbolic.xyz",
+        models=("meta-llama/Meta-Llama-3.1-8B-Instruct", "meta-llama/Meta-Llama-3.1-70B-Instruct"),
+        default_model="meta-llama/Meta-Llama-3.1-8B-Instruct",
+    ),
+    ProviderSpec(
+        name="novita",
+        label="Novita AI",
+        kind="openai",
+        default_base_url="https://api.novita.ai/v3/openai",
+        docs_url="https://novita.ai/settings/key-management",
+        models=("meta-llama/llama-3.1-8b-instruct", "deepseek/deepseek-v3-0324"),
+        default_model="meta-llama/llama-3.1-8b-instruct",
+    ),
+    ProviderSpec(
+        name="siliconflow",
+        label="SiliconFlow",
+        kind="openai",
+        default_base_url="https://api.siliconflow.cn/v1",
+        docs_url="https://cloud.siliconflow.cn/account/ak",
+        models=("Qwen/Qwen2.5-7B-Instruct", "deepseek-ai/DeepSeek-V3"),
+        default_model="Qwen/Qwen2.5-7B-Instruct",
+    ),
+    ProviderSpec(
+        name="huggingface",
+        label="Hugging Face",
+        kind="openai",
+        default_base_url="https://router.huggingface.co/v1",
+        docs_url="https://huggingface.co/settings/tokens",
+        models=("meta-llama/Llama-3.1-8B-Instruct", "Qwen/Qwen2.5-72B-Instruct"),
+        default_model="meta-llama/Llama-3.1-8B-Instruct",
+    ),
+    ProviderSpec(
+        name="replicate",
+        label="Replicate",
+        kind="openai",
+        default_base_url="https://api.replicate.com/v1",
+        docs_url="https://replicate.com/account/api-tokens",
+        models=("meta-llama/llama-3.1-70b-instruct",),
+        default_model="meta-llama/llama-3.1-70b-instruct",
+    ),
+    ProviderSpec(
+        name="azure",
+        label="Azure OpenAI",
+        kind="azure",
+        default_base_url="",
+        docs_url="https://portal.azure.com",
+        models=(),
+        default_model="",
+    ),
+    ProviderSpec(
+        name="cohere",
+        label="Cohere",
+        kind="cohere",
+        default_base_url="https://api.cohere.com/v2",
+        docs_url="https://dashboard.cohere.com/api-keys",
+        models=("command-a-03-2025", "command-r7b-12-2024", "command-r-08-2024"),
+        default_model="command-a-03-2025",
+    ),
+    ProviderSpec(
+        name="lmstudio",
+        label="LM Studio (local)",
+        kind="openai",
+        default_base_url="http://localhost:1234/v1",
+        requires_key=False,
+        docs_url="https://lmstudio.ai",
+        models=(),
+        default_model="",
+    ),
+    ProviderSpec(
+        name="llamacpp",
+        label="llama.cpp server (local)",
+        kind="openai",
+        default_base_url="http://localhost:8080/v1",
+        requires_key=False,
+        docs_url="https://github.com/ggml-org/llama.cpp",
+        models=(),
+        default_model="",
+    ),
+    ProviderSpec(
         name="custom",
         label="Custom OpenAI-compatible",
         kind="openai",
@@ -137,6 +240,12 @@ SPECS: tuple[ProviderSpec, ...] = (
         default_model="",
     ),
 )
+
+CHAT_PROVIDER_KINDS = frozenset({"openai", "anthropic", "gemini", "ollama", "azure", "bedrock", "cohere"})
+
+
+def is_chat_spec(spec: ProviderSpec) -> bool:
+    return spec.kind in CHAT_PROVIDER_KINDS
 
 _BY_NAME = {spec.name: spec for spec in SPECS}
 
@@ -155,16 +264,35 @@ def build_provider(
     settings: Settings,
 ) -> ChatProvider:
     spec = get_spec(name)
+    if not is_chat_spec(spec):
+        raise AppError(
+            400,
+            "provider_not_chat",
+            f"{spec.label} provides embeddings/reranking, not chat completions.",
+        )
     resolved_base = (base_url or spec.default_base_url).rstrip("/")
     if spec.name == "ollama":
         resolved_base = (base_url or settings.ollama_base_url).rstrip("/")
         return OllamaProvider(None, resolved_base, settings.provider_timeout_seconds)
-    if spec.name == "custom" and not resolved_base:
-        raise AppError(400, "provider_base_url_required", "A base URL is required for a custom provider.")
+    if spec.name == "lmstudio":
+        resolved_base = (base_url or settings.lmstudio_base_url).rstrip("/")
+    if spec.name == "llamacpp":
+        resolved_base = (base_url or settings.llamacpp_base_url).rstrip("/")
+    if spec.name in {"custom", "azure"} and not resolved_base:
+        raise AppError(400, "provider_base_url_required", f"A base URL is required for {spec.label}.")
     if spec.name == "anthropic":
         return AnthropicProvider(api_key, resolved_base, settings.provider_timeout_seconds)
     if spec.name == "gemini":
         return GeminiProvider(api_key, resolved_base, settings.provider_timeout_seconds)
+    if spec.name == "azure":
+        return AzureOpenAIProvider(
+            api_key,
+            resolved_base,
+            settings.provider_timeout_seconds,
+            api_version=settings.azure_openai_api_version,
+        )
+    if spec.name == "cohere":
+        return CohereProvider(api_key, resolved_base, settings.provider_timeout_seconds)
     return OpenAICompatibleProvider(
         api_key,
         resolved_base,
