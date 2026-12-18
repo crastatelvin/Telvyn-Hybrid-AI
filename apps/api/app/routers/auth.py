@@ -146,9 +146,7 @@ async def register(
 ) -> MeResponse:
     settings: Settings = request.app.state.settings
     limiter = request.app.state.limiter
-    allowed, _ = await limiter.allow(
-        f"register:{client_ip(request)}", limit=5, window_seconds=3600
-    )
+    allowed, _ = await limiter.allow(f"register:{client_ip(request)}", limit=5, window_seconds=3600)
     if not allowed:
         raise RateLimitError("Too many registration attempts. Try again later.")
 
@@ -197,6 +195,7 @@ async def login(
     request: Request,
     response: Response,
     session: SessionDep,
+    system_dep: SystemDep,
 ) -> MeResponse:
     settings: Settings = request.app.state.settings
     limiter = request.app.state.limiter
@@ -217,11 +216,7 @@ async def login(
         user.password_hash = hash_password(payload.password)
 
     membership = (
-        (
-            await session.execute(
-                select(Membership).where(Membership.user_id == user.id).order_by(Membership.created_at)
-            )
-        )
+        (await session.execute(select(Membership).where(Membership.user_id == user.id).order_by(Membership.created_at)))
         .scalars()
         .first()
     )

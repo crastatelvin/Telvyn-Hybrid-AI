@@ -59,12 +59,8 @@ async def pg_stack(tmp_path):
     app = create_app(_pg_settings(tmp_path))
     async with LifespanManager(app):
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://testserver"
-        ) as client_a:
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://testserver"
-            ) as client_b:
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client_a:
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client_b:
                 yield app, client_a, client_b
 
 
@@ -78,9 +74,7 @@ async def _create_workspace(client: httpx.AsyncClient, name: str) -> str:
     return response.json()["id"]
 
 
-async def _upload(
-    client: httpx.AsyncClient, workspace_id: str, content: bytes
-) -> httpx.Response:
+async def _upload(client: httpx.AsyncClient, workspace_id: str, content: bytes) -> httpx.Response:
     return await client.post(
         f"/api/v1/workspaces/{workspace_id}/documents",
         files={"file": ("document.md", content, "text/markdown")},
@@ -93,6 +87,15 @@ async def test_tenant_isolation_is_enforced_by_postgres(pg_stack):
     suffix = uuid.uuid4().hex[:8]
     reg_a = await register(client_a, email=f"rls-a-{suffix}@example.com")
     reg_b = await register(client_b, email=f"rls-b-{suffix}@example.com")
+
+    # Login must resolve the membership under the system scope. Without it the
+    # runtime role sees no rows under RLS and fails with no_org.
+    login = await client_a.post(
+        "/api/v1/auth/login",
+        json={"email": reg_a["user"]["email"], "password": "CorrectHorse9!"},
+    )
+    assert login.status_code == 200, login.text
+    assert uuid.UUID(login.json()["active_org_id"]) == uuid.UUID(reg_a["active_org_id"])
 
     org_a, org_b = uuid.UUID(reg_a["active_org_id"]), uuid.UUID(reg_b["active_org_id"])
     user_a, user_b = uuid.UUID(reg_a["user"]["id"]), uuid.UUID(reg_b["user"]["id"])
@@ -138,9 +141,7 @@ async def test_tenant_isolation_is_enforced_by_postgres(pg_stack):
 
     # Cross-tenant updates and deletes affect zero rows.
     async with tenant_scope(org_id=org_a, user_id=user_a), sessionmaker() as session:
-        updated = await session.execute(
-            update(Document).where(Document.id == doc_b_id).values(title="hacked")
-        )
+        updated = await session.execute(update(Document).where(Document.id == doc_b_id).values(title="hacked"))
         assert updated.rowcount == 0
         deleted = await session.execute(delete(Document).where(Document.id == doc_b_id))
         assert deleted.rowcount == 0
