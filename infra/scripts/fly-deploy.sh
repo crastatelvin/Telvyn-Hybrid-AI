@@ -51,18 +51,37 @@ if [[ "$SKIP_RESOURCES" -ne 1 ]]; then
   if ! "$FLY_BIN" mpg list 2>/dev/null | grep -q "$DB_NAME"; then
     "$FLY_BIN" mpg create --name "$DB_NAME" --region "$REGION" --plan Developer
   fi
-  # attach sets DATABASE_URL as a secret on the API app (idempotent enough; tolerate re-attach)
-  "$FLY_BIN" mpg attach "$DB_NAME" --app "$API_APP" || true
+  # attach sets DATABASE_URL as a secret on the API app. Its output contains
+  # the connection string (with password), so capture it silently.
+  attach_log="$(mktemp)"
+  if ! "$FLY_BIN" mpg attach "$DB_NAME" --app "$API_APP" >"$attach_log" 2>&1; then
+    echo "    mpg attach failed (may already be attached):"
+    tail -n 3 "$attach_log" || true
+  fi
+  rm -f "$attach_log"
 
   echo "==> Redis ($REDIS_NAME)"
   if ! "$FLY_BIN" redis list 2>/dev/null | grep -q "$REDIS_NAME"; then
-    "$FLY_BIN" redis create --name "$REDIS_NAME" --app "$API_APP" || \
-      "$FLY_BIN" redis create --name "$REDIS_NAME"
+    "$FLY_BIN" redis create --name "$REDIS_NAME" --region "$REGION" --disable-eviction --no-replicas
   fi
+  # Redis belongs to the org; apps connect via its URL secret. Capture the
+  # URL (it contains a password) without printing it, then set the secret.
+  redis_url="$("$FLY_BIN" redis status "$REDIS_NAME" 2>/dev/null | grep -oE 'rediss?://[^[:space:]"]+' | head -n 1 || true)"
+  if [[ -n "$redis_url" ]]; then
+    "$FLY_BIN" secrets set -a "$API_APP" "REDIS_URL=$redis_url" >/dev/null
+    echo "    REDIS_URL secret set"
+  else
+    echo "    WARNING: could not read the Redis URL; set the REDIS_URL secret manually (fly redis status $REDIS_NAME)"
+  fi
+  unset redis_url
 
   echo "==> Tigris object storage for $API_APP"
-  "$FLY_BIN" storage create --app "$API_APP" || \
-    echo "    (storage may already exist; continuing)"
+  storage_log="$(mktemp)"
+  if ! "$FLY_BIN" storage create --app "$API_APP" --name "${FLY_BUCKET_NAME:-telvyn}" --yes >"$storage_log" 2>&1; then
+    echo "    storage create failed (bucket may already exist for this app):"
+    tail -n 3 "$storage_log" || true
+  fi
+  rm -f "$storage_log"
 
   echo "==> uploading secrets (values never printed)"
   python3 infra/scripts/fly_secrets.py --app "$API_APP" --flyctl "$FLY_BIN"

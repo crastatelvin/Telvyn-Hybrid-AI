@@ -51,9 +51,10 @@ Equivalent manual steps:
 fly apps create telvyn-api --region sin
 fly apps create telvyn-web --region sin
 fly mpg create --name telvyn-db --region sin --plan Developer
-fly mpg attach telvyn-db --app telvyn-api
-fly redis create --name telvyn-redis --app telvyn-api
-fly storage create --app telvyn-api
+fly mpg attach telvyn-db --app telvyn-api   # prints the connection string — don't log it
+fly redis create --name telvyn-redis --region sin --disable-eviction --no-replicas
+fly secrets set -a telvyn-api REDIS_URL="$(fly redis status telvyn-redis | grep -oE 'rediss?://[^ ]+' | head -1)"
+fly storage create --app telvyn-api --name telvyn --yes   # prints credentials — don't log them
 python3 infra/scripts/fly_secrets.py --app telvyn-api
 (cd apps/api && fly deploy -a telvyn-api --remote-only)
 (cd apps/web && fly deploy -a telvyn-web --remote-only)

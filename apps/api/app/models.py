@@ -341,3 +341,13 @@ class Chunk(Base):
 
     document: Mapped[Document] = relationship(back_populates="chunks")
     version: Mapped[DocumentVersion] = relationship(back_populates="chunks")
+
+
+# Import agent models to register them with Base.metadata
+from app.services.agents.models import (  # noqa: E402,F401
+    AgentApproval,
+    AgentRun,
+    AgentStep,
+    AgentTool,
+    AgentToolInvocation,
+)

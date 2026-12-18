@@ -19,7 +19,7 @@ from app.config import Settings
 from app.db import Base, create_engine, create_sessionmaker
 from app.errors import AppError
 from app.logging_config import configure_logging, request_id_var
-from app.routers import audit, auth, chat, conversations, documents, health, providers, usage, workspaces
+from app.routers import agents, audit, auth, chat, conversations, documents, health, providers, usage, workspaces
 from app.services.rag.embeddings import get_embedder
 from app.services.rag.storage import get_storage
 from app.services.ratelimit import RateLimiter
@@ -145,6 +145,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         providers.router,
         usage.router,
         audit.router,
+        agents.router,
     ):
         api.include_router(router)
     app.include_router(api)
