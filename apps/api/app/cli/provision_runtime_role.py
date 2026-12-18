@@ -24,20 +24,23 @@ import sys
 import asyncpg
 from sqlalchemy.engine import make_url
 
+from app.db import asyncpg_url
+
 
 def _dsn(url) -> str:
-    """Return a libpq-style DSN that asyncpg accepts (generic postgresql://)."""
-    return url.set(drivername="postgresql").render_as_string(hide_password=False)
+    """Return a libpq-style DSN that asyncpg accepts (generic postgresql://).
+
+    Rewrites libpq-only options (``sslmode``/``channel_binding``) that asyncpg
+    rejects, then selects the plain ``postgresql`` scheme asyncpg wants.
+    """
+    normalized = asyncpg_url(url.render_as_string(hide_password=False))
+    return make_url(normalized).set(drivername="postgresql").render_as_string(hide_password=False)
 
 
 async def _formatted(conn: asyncpg.Connection, template: str, *args: object) -> None:
     """Build a statement with server-side identifier/literal quoting."""
-    placeholders = ", ".join(
-        f"CAST(${i} AS text)" for i in range(2, len(args) + 2)
-    )
-    statement = await conn.fetchval(
-        f"SELECT format(CAST($1 AS text), {placeholders})", template, *args
-    )
+    placeholders = ", ".join(f"CAST(${i} AS text)" for i in range(2, len(args) + 2))
+    statement = await conn.fetchval(f"SELECT format(CAST($1 AS text), {placeholders})", template, *args)
     await conn.execute(statement)
 
 
@@ -52,9 +55,7 @@ async def provision() -> int:
         print(f"error: invalid database URL: {exc}", file=sys.stderr)
         return 1
 
-    if not runtime_url.drivername.startswith("postgresql") or not owner_url.drivername.startswith(
-        "postgresql"
-    ):
+    if not runtime_url.drivername.startswith("postgresql") or not owner_url.drivername.startswith("postgresql"):
         print("error: DATABASE_URL and MIGRATION_DATABASE_URL must use PostgreSQL", file=sys.stderr)
         return 1
     if runtime_url.username == owner_url.username:
@@ -86,22 +87,31 @@ async def provision() -> int:
 
     conn = await asyncpg.connect(_dsn(owner_url))
     try:
-        exists = await conn.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)", role
+        exists = await conn.fetchrow(
+            "SELECT rolsuper, rolbypassrls, rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname = $1",
+            role,
         )
-        if not exists:
+        if exists is None:
             await _formatted(
                 conn,
                 "CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS",
                 role,
             )
-        await _formatted(
-            conn,
-            "ALTER ROLE %I LOGIN PASSWORD %L "
-            "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS",
-            role,
-            password,
-        )
+        else:
+            # Non-owners cannot revoke the SUPERUSER/BYPASSRLS bits (and in
+            # general only superusers may change them), so refuse instead of
+            # pretending the role is hardened. CREATEDB/CREATEROLE are also
+            # refused: the runtime role must stay least-privileged.
+            if exists["rolsuper"] or exists["rolbypassrls"] or exists["rolcreatedb"] or exists["rolcreaterole"]:
+                print(
+                    f"error: runtime role {role!r} already has elevated privileges "
+                    "(SUPERUSER/BYPASSRLS/CREATEDB/CREATEROLE); drop it and re-run",
+                    file=sys.stderr,
+                )
+                return 1
+        # Password-only ALTER works for a non-owner; setting the security
+        # attributes again would require superuser even when they are already off.
+        await _formatted(conn, "ALTER ROLE %I LOGIN PASSWORD %L", role, password)
         await _formatted(conn, "GRANT CONNECT ON DATABASE %I TO %I", database, role)
         await _formatted(conn, "GRANT USAGE ON SCHEMA public TO %I", role)
         await _formatted(
@@ -119,14 +129,12 @@ async def provision() -> int:
         # re-provisioning.
         await _formatted(
             conn,
-            "ALTER DEFAULT PRIVILEGES IN SCHEMA public "
-            "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I",
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I",
             role,
         )
         await _formatted(
             conn,
-            "ALTER DEFAULT PRIVILEGES IN SCHEMA public "
-            "GRANT USAGE, SELECT ON SEQUENCES TO %I",
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO %I",
             role,
         )
 

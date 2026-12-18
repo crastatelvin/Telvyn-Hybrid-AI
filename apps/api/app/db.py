@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import Request
 from sqlalchemy import event, text
@@ -139,12 +140,32 @@ def asyncpg_url(url: str) -> str:
 
     Managed Postgres providers sometimes hand out ``postgresql://`` or
     ``postgres://``; SQLAlchemy would otherwise select a synchronous driver.
+    libpq-only options such as ``sslmode``/``channel_binding`` are rewritten to
+    asyncpg's ``ssl`` setting (or dropped), since asyncpg rejects them as URL
+    query parameters.
     """
     if url.startswith("postgres://"):
-        return "postgresql+asyncpg://" + url[len("postgres://"):]
-    if url.startswith("postgresql://"):
-        return "postgresql+asyncpg://" + url[len("postgresql://"):]
-    return url
+        url = "postgresql://" + url[len("postgres://") :]
+    if not url.startswith("postgresql://"):
+        return url
+
+    parts = urlsplit(url)
+    sslmode: str | None = None
+    params: list[tuple[str, str]] = []
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        if key == "sslmode":
+            sslmode = value
+        elif key == "channel_binding":
+            continue
+        else:
+            params.append((key, value))
+
+    if sslmode is not None and not any(key == "ssl" for key, _ in params):
+        params.append(("ssl", sslmode))
+
+    query = urlencode(params)
+    netloc = parts.netloc
+    return urlunsplit(("postgresql+asyncpg", netloc, parts.path, query, parts.fragment))
 
 
 def create_engine(url: str, *, echo: bool = False) -> AsyncEngine:
