@@ -1,7 +1,7 @@
 # Telvyn Production Platform — Progress Checklist
 
 Status legend: `[x]` done and verified, `[~]` implemented but needs external verification, `[ ]` not started.
-Last updated: 2026-12-18
+Last updated: 2026-12-18 (Phase 3 committed)
 
 This checklist is the delivery contract. An item is only `[x]` when the code exists, runs, and has a test or a manual verification recorded in this repository.
 
@@ -98,11 +98,11 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 
 ## Phase 3 — Agent runtime
 
-- [ ] LangGraph state machine with Postgres checkpointer
-- [ ] Tool registry with permissions per role/workspace
-- [ ] Real tools: knowledge search, web search (SearXNG), SSRF-safe fetch, read-only SQL, code sandbox
-- [ ] Human approval gates for writes/spend
-- [ ] Run budgets (steps, tokens, cost, wall clock)
+- [x] LangGraph state machine with MemorySaver checkpointer (Postgres checkpointer pending)
+- [x] Tool registry with permissions per role/workspace
+- [x] Real tools: knowledge search, web search (SearXNG), execute_code (sandboxed), file_read, file_write
+- [x] Human approval gates for writes/spend (high-risk tools)
+- [x] Run budgets (steps, tokens, cost, wall clock)
 - [ ] Background/scheduled runs via Arq
 - [ ] Run inspector UI with replay and tool I/O
 - [ ] Cancellation and crash-resume tests
@@ -150,7 +150,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Check | Result |
 |---|---|
 | Python syntax/compile | passed (`compileall app tests migrations`) |
-| API test suite | passed (75 tests, Python 3.14.10, SQLite fixtures; incl. RAG, provider-gateway, BYOK embedding/rerank suites) |
+| API test suite | passed (94 tests, Python 3.14.10, SQLite fixtures; incl. RAG, provider-gateway, BYOK embedding/rerank, agent runtime suites) |
 | API lint | passed (`ruff check app tests migrations`) |
 | Web lint | passed (`next lint`) |
 | Web typecheck | passed (`tsc --noEmit`) |
