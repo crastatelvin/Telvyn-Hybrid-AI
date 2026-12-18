@@ -18,6 +18,17 @@ RUN pip install --no-cache-dir .
 COPY alembic.ini ./
 COPY migrations ./migrations
 
+# Embedded ClamAV for the Fly app (the Compose stack uses a separate clamav
+# service and never starts this process). Runs as the unprivileged app user
+# with a writable database directory under /var/lib/clamav.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends clamav \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /var/lib/clamav /app/docker \
+    && chown -R telvyn:telvyn /var/lib/clamav
+COPY docker/clamd.conf docker/freshclam.conf docker/run-clamd.sh /app/docker/
+RUN chmod +x /app/docker/run-clamd.sh && chown -R telvyn:telvyn /app/docker
+
 USER telvyn
 
 EXPOSE 8000

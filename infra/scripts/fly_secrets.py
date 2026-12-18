@@ -65,6 +65,9 @@ def main() -> int:
         "TELVYN_EMBEDDING_PROVIDER": "ollama",
         "TELVYN_EMBEDDING_FALLBACK": "hash",
         "TELVYN_RATE_LIMIT_BACKEND": "redis",
+        "TELVYN_MALWARE_SCANNER": "clamav",
+        "TELVYN_CLAMAV_HOST": "127.0.0.1",
+        "TELVYN_CLAMAV_PORT": "3310",
     }
     assignments = [f"{key}={value}" for key, value in secrets.items()]
     print(f"setting {len(assignments)} secrets on {args.app} (values not printed)")

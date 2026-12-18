@@ -10,6 +10,10 @@ primary_region = "sin"
 [processes]
   app = "uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips '*'"
   worker = "arq app.workers.settings.WorkerSettings"
+  # Embedded clamd on loopback; the API scans uploads/URL fetches with it.
+  # Signatures are refreshed at start and every 6 hours; uploads fail closed
+  # (503) until clamd is ready.
+  clamav = "/app/docker/run-clamd.sh"
 
 [deploy]
   # Runs once per release with app secrets available (DATABASE_URL from Managed Postgres).
@@ -39,11 +43,15 @@ primary_region = "sin"
   TELVYN_EMBEDDING_PROVIDER = "ollama"
   TELVYN_EMBEDDING_FALLBACK = "hash"
   TELVYN_RATE_LIMIT_BACKEND = "redis"
+  # ClamAV runs as an embedded process in the app VM (see [processes].clamav).
+  TELVYN_MALWARE_SCANNER = "clamav"
+  TELVYN_CLAMAV_HOST = "127.0.0.1"
+  TELVYN_CLAMAV_PORT = "3310"
 
 [[vm]]
-  processes = ["app"]
+  processes = ["app", "clamav"]
   size = "shared-cpu-1x"
-  memory = "512mb"
+  memory = "1gb"
 
 [[vm]]
   processes = ["worker"]
