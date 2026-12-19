@@ -1,4 +1,12 @@
 import type {
+  AgentApproval,
+  AgentCancelRequest,
+  AgentReplayRequest,
+  AgentResumeRequest,
+  AgentRun,
+  AgentRunDetail,
+  AgentSchedule,
+  AgentToolInvocation,
   AuditPage,
   ChatMessage,
   Citation,
@@ -270,4 +278,123 @@ export const api = {
       method: "PATCH",
       body: { decision, reason: reason ?? null },
     }),
+  // Agent runtime
+  agentRuns: (workspaceId: string, params?: { status?: string; agent_type?: string; limit?: number; offset?: number }) => {
+    const search = new URLSearchParams();
+    search.set("workspace_id", workspaceId);
+    if (params?.status) search.set("status", params.status);
+    if (params?.agent_type) search.set("agent_type", params.agent_type);
+    if (params?.limit !== undefined) search.set("limit", String(params.limit));
+    if (params?.offset !== undefined) search.set("offset", String(params.offset));
+    return apiFetch<AgentRun[]>(`/agents/runs?${search.toString()}`);
+  },
+  agentRunCreate: (workspaceId: string, body: {
+    agent_type: string;
+    goal: string;
+    conversation_id?: string | null;
+    context?: Record<string, unknown> | null;
+    provider?: string | null;
+    model?: string | null;
+    schedule_id?: string | null;
+    replay_of_run_id?: string | null;
+    max_steps?: number;
+    max_tokens?: number;
+    max_cost_usd?: number | null;
+    requires_approval?: boolean;
+  }) =>
+    apiFetch<AgentRun>(`/agents/runs?workspace_id=${encodeURIComponent(workspaceId)}`, {
+      method: "POST",
+      body,
+    }),
+  agentRun: (runId: string, workspaceId: string) =>
+    apiFetch<AgentRunDetail>(`/agents/runs/${runId}?workspace_id=${encodeURIComponent(workspaceId)}`),
+  agentRunExecute: (runId: string, workspaceId: string) =>
+    apiFetch<AgentRun>(`/agents/runs/${runId}/execute?workspace_id=${encodeURIComponent(workspaceId)}`, {
+      method: "POST",
+    }),
+  agentRunResume: (runId: string, workspaceId: string, body: AgentResumeRequest) =>
+    apiFetch<AgentRun>(`/agents/runs/${runId}/resume?workspace_id=${encodeURIComponent(workspaceId)}`, {
+      method: "POST",
+      body,
+    }),
+  agentRunCancel: (runId: string, workspaceId: string, body?: AgentCancelRequest) =>
+    apiFetch<AgentRun>(`/agents/runs/${runId}/cancel?workspace_id=${encodeURIComponent(workspaceId)}`, {
+      method: "POST",
+      ...(body ? { body } : {}),
+    }),
+  agentRunReplay: (runId: string, workspaceId: string, body?: AgentReplayRequest) =>
+    apiFetch<AgentRun>(`/agents/runs/${runId}/replay?workspace_id=${encodeURIComponent(workspaceId)}`, {
+      method: "POST",
+      ...(body ? { body } : {}),
+    }),
+  agentApprovals: (runId: string, workspaceId: string) =>
+    apiFetch<AgentApproval[]>(`/agents/runs/${runId}/approvals?workspace_id=${encodeURIComponent(workspaceId)}`),
+  agentApprovalDecide: (approvalId: string, workspaceId: string, body: { action: "allow" | "deny"; reason?: string }) =>
+    apiFetch<AgentApproval>(`/agents/approvals/${approvalId}/decide?workspace_id=${encodeURIComponent(workspaceId)}`, {
+      method: "POST",
+      body,
+    }),
+  agentInvocations: (runId: string, workspaceId: string, limit = 100, offset = 0) =>
+    apiFetch<AgentToolInvocation[]>(
+      `/agents/runs/${runId}/invocations?workspace_id=${encodeURIComponent(workspaceId)}&limit=${limit}&offset=${offset}`,
+    ),
+  agentSchedules: (workspaceId: string, enabledOnly = false) => {
+    const search = new URLSearchParams();
+    search.set("workspace_id", workspaceId);
+    if (enabledOnly) search.set("enabled_only", "true");
+    return apiFetch<AgentSchedule[]>(`/agents/schedules?${search.toString()}`);
+  },
+  agentScheduleCreate: (workspaceId: string, body: {
+    agent_type: string;
+    goal: string;
+    context?: Record<string, unknown> | null;
+    provider?: string | null;
+    model?: string | null;
+    max_steps?: number;
+    max_tokens?: number;
+    max_cost_usd?: number | null;
+    requires_approval?: boolean;
+    interval_seconds?: number | null;
+    next_run_at: string;
+    enabled?: boolean;
+  }) =>
+    apiFetch<AgentSchedule>(`/agents/schedules?workspace_id=${encodeURIComponent(workspaceId)}`, {
+      method: "POST",
+      body,
+    }),
+  agentSchedule: (scheduleId: string, workspaceId: string) =>
+    apiFetch<AgentSchedule>(`/agents/schedules/${scheduleId}?workspace_id=${encodeURIComponent(workspaceId)}`),
+  agentScheduleUpdate: (scheduleId: string, workspaceId: string, body: Partial<{
+    goal: string;
+    agent_type: string;
+    provider: string | null;
+    model: string | null;
+    max_steps: number;
+    max_tokens: number;
+    max_cost_usd: number | null;
+    requires_approval: boolean;
+    interval_seconds: number | null;
+    next_run_at: string;
+    enabled: boolean;
+  }>) =>
+    apiFetch<AgentSchedule>(`/agents/schedules/${scheduleId}?workspace_id=${encodeURIComponent(workspaceId)}`, {
+      method: "PATCH",
+      body,
+    }),
+  agentScheduleDelete: (scheduleId: string, workspaceId: string) =>
+    apiFetch<void>(`/agents/schedules/${scheduleId}?workspace_id=${encodeURIComponent(workspaceId)}`, {
+      method: "DELETE",
+    }),
+  agentScheduleEnable: (scheduleId: string, workspaceId: string) =>
+    apiFetch<AgentSchedule>(`/agents/schedules/${scheduleId}/enable?workspace_id=${encodeURIComponent(workspaceId)}`, {
+      method: "POST",
+    }),
+  agentScheduleDisable: (scheduleId: string, workspaceId: string) =>
+    apiFetch<AgentSchedule>(`/agents/schedules/${scheduleId}/disable?workspace_id=${encodeURIComponent(workspaceId)}`, {
+      method: "POST",
+    }),
+  agentTools: (workspaceId: string) =>
+    apiFetch<{ name: string; label: string; description: string; risk: string; requires_approval: boolean; config_schema: Record<string, unknown> | null }[]>(
+      `/agents/tools/available?workspace_id=${encodeURIComponent(workspaceId)}`,
+    ),
 };

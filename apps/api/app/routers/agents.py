@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 
-from app.deps import ContextDep, SessionDep, require_csrf
+from app.deps import ContextDep, SessionDep, SettingsDep, require_csrf
 from app.models import Membership
+from app.routers.workspaces import get_workspace
 from app.services.agents.models import (
     AgentApproval,
     AgentRun,
+    AgentSchedule,
     AgentStep,
     AgentTool,
     AgentToolInvocation,
@@ -22,17 +24,23 @@ from app.services.agents.schemas import (
     AgentApprovalOut,
     AgentApprovalRequest,
     AgentCancelRequest,
+    AgentReplayRequest,
     AgentResumeRequest,
     AgentRunCreate,
     AgentRunDetail,
     AgentRunOut,
+    AgentScheduleCreate,
+    AgentScheduleOut,
+    AgentScheduleUpdate,
     AgentToolCreate,
     AgentToolInvocationOut,
     AgentToolOut,
     AgentToolUpdate,
 )
 from app.services.agents.state_machine import (
+    cancel_agent_run,
     create_agent_run,
+    replay_agent_run,
     resume_agent_run,
     run_agent_step,
 )
@@ -42,50 +50,71 @@ from app.services.audit import record_audit as audit_event
 router = APIRouter(prefix="/agents", tags=["agents"])
 
 
-# ===================== Helper =====================
+# ===================== Helpers =====================
 
-async def _get_workspace_id(context: ContextDep, db: SessionDep, workspace_id: uuid.UUID | None = None) -> uuid.UUID:
-    """Get the workspace ID from context or parameter."""
-    if workspace_id:
-        # Verify user has access to this workspace
-        stmt = select(Membership).where(
-            Membership.org_id == context.org.id,
-            Membership.user_id == context.user.id,
-        )
-        (await db.execute(stmt)).scalars().all()
-        # For simplicity, allow any workspace in the org
+
+async def _get_workspace_id(
+    context: ContextDep,
+    db: SessionDep,
+    workspace_id: uuid.UUID | None = None,
+) -> uuid.UUID:
+    """Resolve the workspace ID, verifying it belongs to the acting org.
+
+    When ``workspace_id`` is None and the context carries an active workspace
+    (set by middleware), that is used; otherwise the caller must supply one.
+    """
+    if workspace_id is not None:
+        await get_workspace(db, context.org.id, workspace_id)
         return workspace_id
-    # In a real app, you'd get this from a header or session
-    # For now, require it as a query parameter or header
     raise HTTPException(status_code=400, detail="workspace_id required")
+
+
+async def _user_roles(db: SessionDep, context: ContextDep) -> list[str]:
+    membership_stmt = select(Membership.role).where(
+        Membership.org_id == context.org.id,
+        Membership.user_id == context.user.id,
+    )
+    return list((await db.execute(membership_stmt)).scalars().all())
 
 
 # ===================== Agent Runs =====================
 
-@router.post("/runs", response_model=AgentRunOut, status_code=status.HTTP_201_CREATED)
+
+@router.post(
+    "/runs",
+    response_model=AgentRunOut,
+    status_code=status.HTTP_201_CREATED,
+)
 async def create_run(
     payload: AgentRunCreate,
     context: ContextDep,
     db: SessionDep,
+    settings: SettingsDep,
     workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
     _: None = Depends(require_csrf),
 ):
     """Create a new agent run."""
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
     run = await create_agent_run(
         session=db,
         org_id=context.org.id,
         workspace_id=workspace_id,
         user_id=context.user.id,
         agent_type=payload.agent_type,
+        provider=payload.provider,
+        model=payload.model,
         goal=payload.goal,
         conversation_id=payload.conversation_id,
         context=payload.context,
+        schedule_id=payload.schedule_id,
+        replay_of_run_id=payload.replay_of_run_id,
         max_steps=payload.max_steps,
         max_tokens=payload.max_tokens,
         max_cost_usd=payload.max_cost_usd,
         requires_approval=payload.requires_approval,
     )
     await db.commit()
+
     audit_event(
         db,
         action="agent_run_created",
@@ -93,7 +122,12 @@ async def create_run(
         actor_id=context.user.id,
         target_type="agent_run",
         target_id=str(run.id),
-        meta={"agent_type": payload.agent_type, "goal": payload.goal[:200]},
+        meta={
+            "agent_type": payload.agent_type,
+            "provider": payload.provider,
+            "model": payload.model,
+            "goal": payload.goal[:200],
+        },
     )
     return run
 
@@ -109,6 +143,7 @@ async def list_runs(
     offset: int = Query(0, ge=0),
 ):
     """List agent runs in the current workspace."""
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
     stmt = select(AgentRun).where(
         AgentRun.org_id == context.org.id,
         AgentRun.workspace_id == workspace_id,
@@ -130,6 +165,7 @@ async def get_run(
     workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
 ):
     """Get an agent run with its steps."""
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
     stmt = select(AgentRun).where(
         AgentRun.id == run_id,
         AgentRun.org_id == context.org.id,
@@ -139,14 +175,12 @@ async def get_run(
     if not run:
         raise HTTPException(status_code=404, detail="Agent run not found")
 
-    # Load steps
     steps_stmt = select(AgentStep).where(
         AgentStep.run_id == run_id,
         AgentStep.org_id == context.org.id,
     ).order_by(AgentStep.step_number)
     steps = list((await db.execute(steps_stmt)).scalars().all())
 
-    # Build response manually to avoid lazy loading issues
     run_data = {
         "id": run.id,
         "org_id": run.org_id,
@@ -154,6 +188,10 @@ async def get_run(
         "conversation_id": run.conversation_id,
         "user_id": run.user_id,
         "agent_type": run.agent_type,
+        "provider": run.provider,
+        "model": run.model,
+        "schedule_id": run.schedule_id,
+        "replay_of_run_id": run.replay_of_run_id,
         "status": run.status,
         "goal": run.goal,
         "context": run.context,
@@ -204,10 +242,12 @@ async def execute_run_step(
     run_id: uuid.UUID,
     context: ContextDep,
     db: SessionDep,
+    settings: SettingsDep,
     workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
     _: None = Depends(require_csrf),
 ):
-    """Execute a single step of the agent run."""
+    """Execute one or more super-steps of the agent run."""
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
     stmt = select(AgentRun).where(
         AgentRun.id == run_id,
         AgentRun.org_id == context.org.id,
@@ -223,14 +263,8 @@ async def execute_run_step(
             detail=f"Cannot execute run in status '{run.status}'",
         )
 
-    # Get user roles in workspace
-    membership_stmt = select(Membership.role).where(
-        Membership.org_id == context.org.id,
-        Membership.user_id == context.user.id,
-    )
-    user_roles = list((await db.execute(membership_stmt)).scalars().all())
-
-    run = await run_agent_step(db, run, context.user, user_roles)
+    user_roles = await _user_roles(db, context)
+    run = await run_agent_step(db, run, context.user, user_roles, settings)
     await db.commit()
     return run
 
@@ -241,10 +275,17 @@ async def resume_run(
     payload: AgentResumeRequest,
     context: ContextDep,
     db: SessionDep,
+    settings: SettingsDep,
     workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
     _: None = Depends(require_csrf),
 ):
-    """Resume an agent run after an approval decision."""
+    """Resume a waiting_approval run after an approval decision.
+
+    ``allow`` executes the pending tool and continues the run; ``deny`` rejects
+    it. This endpoint and ``/approvals/{id}/decide`` operate on the same
+    approval record and are consistent.
+    """
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
     stmt = select(AgentRun).where(
         AgentRun.id == run_id,
         AgentRun.org_id == context.org.id,
@@ -261,7 +302,12 @@ async def resume_run(
         )
 
     run = await resume_agent_run(
-        db, run, payload.action, payload.reason, context.user.id
+        db,
+        run,
+        payload.action,
+        payload.reason,
+        context.user.id,
+        settings,
     )
     await db.commit()
 
@@ -280,13 +326,14 @@ async def resume_run(
 @router.post("/runs/{run_id}/cancel", response_model=AgentRunOut)
 async def cancel_run(
     run_id: uuid.UUID,
+    context: ContextDep,
+    db: SessionDep,
     payload: AgentCancelRequest | None = None,
-    context: ContextDep = None,
-    db: SessionDep = None,
     workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
     _: None = Depends(require_csrf),
 ):
-    """Cancel an agent run."""
+    """Cancel an agent run cooperatively."""
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
     stmt = select(AgentRun).where(
         AgentRun.id == run_id,
         AgentRun.org_id == context.org.id,
@@ -302,9 +349,9 @@ async def cancel_run(
             detail=f"Cannot cancel run in status '{run.status}'",
         )
 
-    run.status = "cancelled"
-    run.completed_at = datetime.utcnow()
-    run.error = payload.reason if payload else "Cancelled by user"
+    run = await cancel_agent_run(
+        db, run, payload.reason if payload else None, context.user.id
+    )
     await db.commit()
 
     audit_event(
@@ -319,7 +366,44 @@ async def cancel_run(
     return run
 
 
+@router.post("/runs/{run_id}/replay", response_model=AgentRunOut, status_code=status.HTTP_201_CREATED)
+async def replay_run(
+    run_id: uuid.UUID,
+    context: ContextDep,
+    db: SessionDep,
+    settings: SettingsDep,
+    payload: AgentReplayRequest | None = None,
+    workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+    _: None = Depends(require_csrf),
+):
+    """Replay an existing run as a new run (replay_of_run_id linkage)."""
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    stmt = select(AgentRun).where(
+        AgentRun.id == run_id,
+        AgentRun.org_id == context.org.id,
+        AgentRun.workspace_id == workspace_id,
+    )
+    original = (await db.execute(stmt)).scalar_one_or_none()
+    if not original:
+        raise HTTPException(status_code=404, detail="Agent run not found")
+
+    new_run = await replay_agent_run(db, original, context.user.id, settings)
+    await db.commit()
+
+    audit_event(
+        db,
+        action="agent_run_replayed",
+        org_id=context.org.id,
+        actor_id=context.user.id,
+        target_type="agent_run",
+        target_id=str(new_run.id),
+        meta={"replay_of_run_id": str(run_id), "reason": (payload.reason if payload else None)},
+    )
+    return new_run
+
+
 # ===================== Approvals =====================
+
 
 @router.get("/runs/{run_id}/approvals", response_model=list[AgentApprovalOut])
 async def list_approvals(
@@ -329,12 +413,16 @@ async def list_approvals(
     workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
 ):
     """List approvals for an agent run."""
-    stmt = select(AgentRun).where(
-        AgentRun.id == run_id,
-        AgentRun.org_id == context.org.id,
-        AgentRun.workspace_id == workspace_id,
-    )
-    run = (await db.execute(stmt)).scalar_one_or_none()
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    run = (
+        await db.execute(
+            select(AgentRun).where(
+                AgentRun.id == run_id,
+                AgentRun.org_id == context.org.id,
+                AgentRun.workspace_id == workspace_id,
+            )
+        )
+    ).scalar_one_or_none()
     if not run:
         raise HTTPException(status_code=404, detail="Agent run not found")
 
@@ -352,10 +440,15 @@ async def decide_approval(
     payload: AgentApprovalRequest,
     context: ContextDep,
     db: SessionDep,
+    settings: SettingsDep,
     workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
     _: None = Depends(require_csrf),
 ):
-    """Decide on a pending approval (allow/deny)."""
+    """Decide on a pending approval (allow/deny).
+
+    On ``allow`` the associated run is resumed and execution continues, so this
+    endpoint and ``/runs/{id}/resume`` are consistent.
+    """
     stmt = select(AgentApproval).where(
         AgentApproval.id == approval_id,
         AgentApproval.org_id == context.org.id,
@@ -365,33 +458,51 @@ async def decide_approval(
     if not approval:
         raise HTTPException(status_code=404, detail="Approval not found or already decided")
 
-    # Verify the run is in this workspace
     run_stmt = select(AgentRun).where(
         AgentRun.id == approval.run_id,
         AgentRun.org_id == context.org.id,
-        AgentRun.workspace_id == workspace_id,
     )
     run = (await db.execute(run_stmt)).scalar_one_or_none()
     if not run:
         raise HTTPException(status_code=404, detail="Associated run not found")
+    await get_workspace(db, context.org.id, run.workspace_id)
 
-    # Update approval
+    # Update the approval record.
     approval.action = payload.action
     approval.reason = payload.reason
     approval.actor_id = context.user.id
-    approval.decided_at = datetime.utcnow()
+    approval.decided_at = datetime.now(UTC)
 
-    # Update run
     run.approval_action = payload.action
     run.approval_actor_id = context.user.id
     run.approval_reason = payload.reason
-    run.approval_at = datetime.utcnow()
+    run.approval_at = datetime.now(UTC)
 
     if payload.action == "deny":
         run.status = "rejected"
-        run.completed_at = datetime.utcnow()
+        run.completed_at = datetime.now(UTC)
         run.error = payload.reason or "Approval denied"
+        await db.commit()
+        audit_event(
+            db,
+            action="agent_approval_decided",
+            org_id=context.org.id,
+            actor_id=context.user.id,
+            target_type="agent_approval",
+            target_id=str(approval.id),
+            meta={"action": payload.action, "tool": approval.tool_name, "run_id": str(run.id)},
+        )
+        return approval
 
+    # allow: resume execution of the pending tool and continue the run.
+    run = await resume_agent_run(
+        db,
+        run,
+        "allow",
+        payload.reason,
+        context.user.id,
+        settings,
+    )
     await db.commit()
 
     audit_event(
@@ -408,13 +519,14 @@ async def decide_approval(
 
 # ===================== Tools =====================
 
+
 @router.get("/tools", response_model=list[AgentToolOut])
 async def list_tools(
     context: ContextDep,
     db: SessionDep,
     enabled_only: bool = True,
 ):
-    """List tools available in the organization."""
+    """List tools registered in the organization."""
     stmt = select(AgentTool).where(AgentTool.org_id == context.org.id)
     if enabled_only:
         stmt = stmt.where(AgentTool.enabled)
@@ -430,11 +542,8 @@ async def list_available_tools(
     workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
 ):
     """List tools available to the current user in the current workspace."""
-    membership_stmt = select(Membership.role).where(
-        Membership.org_id == context.org.id,
-        Membership.user_id == context.user.id,
-    )
-    user_roles = list((await db.execute(membership_stmt)).scalars().all())
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    user_roles = await _user_roles(db, context)
 
     available = await tool_registry.list_available(
         db, context.org.id, context.user, workspace_id, user_roles
@@ -460,11 +569,9 @@ async def create_tool(
     _: None = Depends(require_csrf),
 ):
     """Register a new tool (admin only)."""
-    # Check admin role
     if context.role not in ("owner", "admin"):
         raise HTTPException(status_code=403, detail="Admin access required")
 
-    # Check name uniqueness
     stmt = select(AgentTool).where(
         AgentTool.org_id == context.org.id,
         AgentTool.name == payload.name,
@@ -576,6 +683,7 @@ async def delete_tool(
 
 # ===================== Tool Invocations (Audit) =====================
 
+
 @router.get("/runs/{run_id}/invocations", response_model=list[AgentToolInvocationOut])
 async def list_invocations(
     run_id: uuid.UUID,
@@ -586,12 +694,16 @@ async def list_invocations(
     offset: int = Query(0, ge=0),
 ):
     """List tool invocations for an agent run."""
-    stmt = select(AgentRun).where(
-        AgentRun.id == run_id,
-        AgentRun.org_id == context.org.id,
-        AgentRun.workspace_id == workspace_id,
-    )
-    run = (await db.execute(stmt)).scalar_one_or_none()
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    run = (
+        await db.execute(
+            select(AgentRun).where(
+                AgentRun.id == run_id,
+                AgentRun.org_id == context.org.id,
+                AgentRun.workspace_id == workspace_id,
+            )
+        )
+    ).scalar_one_or_none()
     if not run:
         raise HTTPException(status_code=404, detail="Agent run not found")
 
@@ -601,3 +713,191 @@ async def list_invocations(
     ).order_by(AgentToolInvocation.created_at.desc()).limit(limit).offset(offset)
     invocations = list((await db.execute(inv_stmt)).scalars().all())
     return invocations
+
+
+# ===================== Schedules =====================
+
+
+@router.get("/schedules", response_model=list[AgentScheduleOut])
+async def list_schedules(
+    context: ContextDep,
+    db: SessionDep,
+    workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+    enabled_only: bool = False,
+):
+    """List agent schedules for a workspace."""
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    stmt = select(AgentSchedule).where(
+        AgentSchedule.org_id == context.org.id,
+        AgentSchedule.workspace_id == workspace_id,
+    )
+    if enabled_only:
+        stmt = stmt.where(AgentSchedule.enabled)
+    stmt = stmt.order_by(AgentSchedule.next_run_at.asc())
+    schedules = list((await db.execute(stmt)).scalars().all())
+    return schedules
+
+
+@router.post("/schedules", response_model=AgentScheduleOut, status_code=status.HTTP_201_CREATED)
+async def create_schedule(
+    payload: AgentScheduleCreate,
+    context: ContextDep,
+    db: SessionDep,
+    workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+    _: None = Depends(require_csrf),
+):
+    """Create a one-shot or recurring agent schedule."""
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    next_run_at = payload.next_run_at
+    if next_run_at.tzinfo is None:
+        next_run_at = next_run_at.replace(tzinfo=UTC)
+
+    schedule = AgentSchedule(
+        org_id=context.org.id,
+        workspace_id=workspace_id,
+        user_id=context.user.id,
+        agent_type=payload.agent_type,
+        provider=payload.provider,
+        model=payload.model,
+        context=payload.context,
+        max_steps=payload.max_steps,
+        max_tokens=payload.max_tokens,
+        max_cost_usd=payload.max_cost_usd,
+        requires_approval=payload.requires_approval,
+        interval_seconds=payload.interval_seconds,
+        next_run_at=next_run_at,
+        last_run_at=None,
+        enabled=payload.enabled,
+    )
+    db.add(schedule)
+    await db.commit()
+    await db.refresh(schedule)
+
+    audit_event(
+        db,
+        action="agent_schedule_created",
+        org_id=context.org.id,
+        actor_id=context.user.id,
+        target_type="agent_schedule",
+        target_id=str(schedule.id),
+        meta={"agent_type": payload.agent_type, "interval_seconds": payload.interval_seconds},
+    )
+    return schedule
+
+
+@router.get("/schedules/{schedule_id}", response_model=AgentScheduleOut)
+async def get_schedule(
+    schedule_id: uuid.UUID,
+    context: ContextDep,
+    db: SessionDep,
+    workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+):
+    """Get a single agent schedule."""
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    stmt = select(AgentSchedule).where(
+        AgentSchedule.id == schedule_id,
+        AgentSchedule.org_id == context.org.id,
+        AgentSchedule.workspace_id == workspace_id,
+    )
+    schedule = (await db.execute(stmt)).scalar_one_or_none()
+    if not schedule:
+        raise HTTPException(status_code=404, detail="Agent schedule not found")
+    return schedule
+
+
+@router.patch("/schedules/{schedule_id}", response_model=AgentScheduleOut)
+async def update_schedule(
+    schedule_id: uuid.UUID,
+    payload: AgentScheduleUpdate,
+    context: ContextDep,
+    db: SessionDep,
+    workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+):
+    """Update an agent schedule."""
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    stmt = select(AgentSchedule).where(
+        AgentSchedule.id == schedule_id,
+        AgentSchedule.org_id == context.org.id,
+        AgentSchedule.workspace_id == workspace_id,
+    )
+    schedule = (await db.execute(stmt)).scalar_one_or_none()
+    if not schedule:
+        raise HTTPException(status_code=404, detail="Agent schedule not found")
+
+    update_data = payload.model_dump(exclude_unset=True)
+    if "next_run_at" in update_data and update_data["next_run_at"] is not None:
+        nr = update_data["next_run_at"]
+        if nr.tzinfo is None:
+            update_data["next_run_at"] = nr.replace(tzinfo=UTC)
+    for field, value in update_data.items():
+        setattr(schedule, field, value)
+
+    await db.commit()
+    await db.refresh(schedule)
+    return schedule
+
+
+@router.delete("/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_schedule(
+    schedule_id: uuid.UUID,
+    context: ContextDep,
+    db: SessionDep,
+    workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+):
+    """Delete an agent schedule."""
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    stmt = select(AgentSchedule).where(
+        AgentSchedule.id == schedule_id,
+        AgentSchedule.org_id == context.org.id,
+        AgentSchedule.workspace_id == workspace_id,
+    )
+    schedule = (await db.execute(stmt)).scalar_one_or_none()
+    if not schedule:
+        raise HTTPException(status_code=404, detail="Agent schedule not found")
+
+    await db.delete(schedule)
+    await db.commit()
+
+
+@router.post("/schedules/{schedule_id}/enable", response_model=AgentScheduleOut)
+async def enable_schedule(
+    schedule_id: uuid.UUID,
+    context: ContextDep,
+    db: SessionDep,
+    workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+):
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    stmt = select(AgentSchedule).where(
+        AgentSchedule.id == schedule_id,
+        AgentSchedule.org_id == context.org.id,
+        AgentSchedule.workspace_id == workspace_id,
+    )
+    schedule = (await db.execute(stmt)).scalar_one_or_none()
+    if not schedule:
+        raise HTTPException(status_code=404, detail="Agent schedule not found")
+    schedule.enabled = True
+    await db.commit()
+    await db.refresh(schedule)
+    return schedule
+
+
+@router.post("/schedules/{schedule_id}/disable", response_model=AgentScheduleOut)
+async def disable_schedule(
+    schedule_id: uuid.UUID,
+    context: ContextDep,
+    db: SessionDep,
+    workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+):
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    stmt = select(AgentSchedule).where(
+        AgentSchedule.id == schedule_id,
+        AgentSchedule.org_id == context.org.id,
+        AgentSchedule.workspace_id == workspace_id,
+    )
+    schedule = (await db.execute(stmt)).scalar_one_or_none()
+    if not schedule:
+        raise HTTPException(status_code=404, detail="Agent schedule not found")
+    schedule.enabled = False
+    await db.commit()
+    await db.refresh(schedule)
+    return schedule

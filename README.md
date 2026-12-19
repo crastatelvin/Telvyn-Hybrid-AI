@@ -25,10 +25,9 @@ self-hosted stack (Postgres, Redis, SeaweedFS, SearXNG, optional Ollama and
 Neo4j). The original Streamlit app remains at the repository root as a
 reference and is **not** the production service.
 
-**Phases 1–2 are implemented and tested:** multi-tenant auth, BYOK chat, and
-document ingestion with hybrid retrieval and cited answers. The autonomous
-agent and Graph RAG are planned and are not present yet. The checklist is
-explicit about what is real: [`docs/platform/PROGRESS_CHECKLIST.md`](docs/platform/PROGRESS_CHECKLIST.md).
+**Phases 1–5 are implemented and tested:** multi-tenant auth, BYOK chat, document ingestion with hybrid retrieval and cited answers, autonomous agent runtime with durable checkpoints, Graph RAG, PostgreSQL RLS, and ClamAV malware scanning. The original Streamlit app has been archived read-only under `archive/legacy/` and is **not** the production service.
+
+**The checklist is explicit about what is real:** [`docs/platform/PROGRESS_CHECKLIST.md`](docs/platform/PROGRESS_CHECKLIST.md).
 
 ## What works now
 
@@ -40,12 +39,16 @@ explicit about what is real: [`docs/platform/PROGRESS_CHECKLIST.md`](docs/platfo
 | **Chat** | Server-sent event streaming, cancellation, provider-reported usage, estimated tokens labelled as estimated, failed turns discarded instead of persisted, durable conversation history |
 | **Knowledge (RAG)** | File/URL ingestion to SeaweedFS S3, PDF/DOCX/HTML/text/code parsing, secret scanning and redaction, heading-aware chunking, SHA-256 dedupe and versioning, local/Ollama or BYOK embeddings (OpenAI, Azure, Gemini, Cohere, Voyage, Jina, Mistral) with pgvector, Postgres full-text search, reciprocal rank fusion + lexical/BYOK reranking (Cohere, Voyage, Jina), cited answers with source cards, document manager UI, golden-set retrieval tests |
 | **Operations** | JSON request logs with request IDs and redaction, Prometheus metrics, health/readiness checks, audit events, Redis rate limiting with a bounded memory fallback |
+| **Autonomous agents** | Durable agent runs with Postgres checkpointer (`agent_checkpoints` / `agent_checkpoint_writes`), provider-backed tool-calling loop (27+ providers), per-run budgets (steps, tokens, cost, wall clock), cooperative cancel, human approval gates for tool calls, replay (`replay_of_run_id`), scheduled runs via Arq (`schedule_tick` every 5 min), prompt-injection framing (`<untrusted_content>`) on all retrieved/tool content |
+| **Graph RAG** | Entity linking + 1-2 hop neighborhood expansion + pathfinding; graph context injected into chat as untrusted data; extraction runs, review queue, provenance |
+| **PostgreSQL RLS** | Row-Level Security on all tenant tables; non-superuser non-owner runtime role (`telvyn_app`); migration owner vs runtime role separation; provisioning via `provision_runtime_role` |
+| **Malware scanning** | ClamAV INSTREAM fail-closed scanning for uploads in production; EICAR verified `422 malware_detected` |
 | **Web** | Premium black design system (aurora hero landing with provider marquee and animated stats, glass surfaces, spring micro-interactions via Framer Motion, Lucide icons everywhere), login/register, workspace and conversation navigation, streaming markdown chat with a knowledge toggle and source cards, document manager with drag-and-drop upload, provider key management, usage dashboard, admin audit log, responsive layout and keyboard focus states |
 | **Deployment** | Docker Compose stack, Caddy reverse proxy with SSE-safe routing, Alembic migrations, secret generation, backup/restore/health scripts, GitHub Actions CI |
 
-The agent runtime, Graph RAG, and PostgreSQL RLS are Phase 3–5 work. The
-infrastructure already provisions pgvector, SeaweedFS, SearXNG, and Neo4j so
-those phases do not require a stack rewrite.
+The infrastructure provisions pgvector, SeaweedFS, SearXNG, and Neo4j so
+advanced phases do not require a stack rewrite. The delivery checklist tracks
+what is implemented and verified: [`docs/platform/PROGRESS_CHECKLIST.md`](docs/platform/PROGRESS_CHECKLIST.md).
 
 ## Architecture
 

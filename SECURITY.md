@@ -23,8 +23,9 @@ allow time for a fix before publishing details.
 
 - **Tenant isolation:** every tenant-owned row carries `org_id`. API queries are
   scoped to the caller's active organization before authorization. Cross-tenant
-  access is covered by tests. PostgreSQL Row Level Security is planned as a
-  second layer, not yet enabled.
+  access is covered by tests. PostgreSQL Row Level Security is enforced as a
+  second layer on all tenant tables; the runtime role (`telvyn_app`) is a
+  non-superuser, non-owner role provisioned separately from the migration owner.
 - **Authentication:** local accounts with Argon2id password hashes. Sessions are
   opaque random tokens; only SHA-256 hashes are stored. Cookies are `HttpOnly`
   and `SameSite=Lax`; CSRF uses a double-submit token.
@@ -60,16 +61,12 @@ allow time for a fix before publishing details.
   by registration on the instance.
 - Rate limiting uses Redis when configured, with a bounded in-process fallback;
   there is no billing quota or per-tenant hard budget yet.
-- Document uploads and RAG are implemented: files are size/type-checked,
-  stored in object storage, scanned so credential-like values are redacted
-  before indexing, and retrieved only within the caller's organization and
-  workspace. The autonomous agent and Graph RAG are not implemented yet; do
-  not assume their security controls exist.
 - URL ingestion re-validates every redirect hop against private/metadata
-  addresses, but DNS pinning/rebinding protection is Phase 5 work.
-- PostgreSQL RLS, sandboxed code execution, malware scanning, and egress
-  filtering are planned hardening work. Treat the application layer as the
-  current isolation boundary.
+  addresses, but DNS pinning/rebinding protection is recommended for
+  production egress.
+- Sandboxed code execution (`execute_code`) runs in a subprocess with
+  RLIMITs and a blocked socket API; container-level isolation (gVisor/
+  Firecracker) is recommended for native-code execution.
 - There is no built-in observability backend; `/api/v1/metrics` and JSON logs
   are the integration points.
 
@@ -78,4 +75,6 @@ allow time for a fix before publishing details.
 The original Streamlit app at the repository root is a reference/demo. It used
 a shared JSON history file and a single admin password. Do not run it as a
 multi-user service. If it is still deployed, rotate its provider key, clear the
+shared `data/chat_history.json`, and point users at the new stack instead. The
+legacy app has been archived read-only under `archive/legacy/`.
 shared history, and shut it down before pointing users at the new platform.

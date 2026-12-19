@@ -9,11 +9,13 @@ from typing import Any
 
 from arq import cron
 from arq.connections import RedisSettings
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from app.config import Settings
 from app.db import create_engine, create_sessionmaker, set_session_factory, tenant_scope, utcnow
-from app.models import AuditLog, DocumentVersion, UserSession
+from app.models import AuditLog, DocumentVersion, User, UserSession
+from app.services.agents.models import AgentRun, AgentSchedule
+from app.services.agents.state_machine import create_agent_run, run_agent_step
 from app.services.rag.embeddings import get_embedder
 from app.services.rag.ingest import process_version
 from app.services.rag.storage import get_storage
@@ -82,6 +84,93 @@ async def ingest_document(ctx: dict[str, Any], version_id: str) -> dict[str, Any
         return await process_version(sessionmaker, storage, None, settings, vid)
 
 
+async def run_agent(ctx: dict[str, Any], run_id: str) -> dict[str, Any]:
+    """Arq job: execute one or more super-steps of an agent run.
+
+    The job loads the run, binds the run's tenant scope, and drives the
+    provider-backed tool-calling loop. Result status is reflected back in the
+    ``agent_runs`` row.
+    """
+    settings = ctx["settings"]
+    sessionmaker = ctx["sessionmaker"]
+    rid = uuid.UUID(run_id)
+
+    async with sessionmaker() as session:
+        run = await session.get(AgentRun, rid)
+        if run is None:
+            return {"status": "missing", "run_id": run_id}
+
+        async with tenant_scope(org_id=run.org_id):
+            user = None
+            if run.user_id is not None:
+                user = await session.get(User, run.user_id)
+            user_roles: list[str] = []
+            run = await run_agent_step(session, run, user, user_roles, settings)
+            await session.commit()
+
+    return {"status": run.status, "run_id": run_id}
+
+
+async def schedule_tick(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Cron job: enqueue a ``run_agent`` job for every due schedule.
+
+    Due = enabled and ``next_run_at <= now``. After creating the run the
+    schedule's ``last_run_at`` is advanced and ``next_run_at`` is moved forward
+    by ``interval_seconds`` (one-shot schedules are disabled).
+    """
+    sessionmaker = ctx["sessionmaker"]
+
+    # Fetch due schedules under the bootstrap/system scope.
+    async with sessionmaker() as session:
+        async with tenant_scope(system=True):
+            stmt = select(AgentSchedule).where(
+                AgentSchedule.enabled.is_(True),
+                AgentSchedule.next_run_at <= utcnow(),
+            )
+            due = list((await session.execute(stmt)).scalars().all())
+
+    results: list[str] = []
+    for sched in due:
+        async with sessionmaker() as session:
+            async with tenant_scope(org_id=sched.org_id):
+                schedule = await session.get(AgentSchedule, sched.id)
+                if schedule is None or not schedule.enabled:
+                    continue
+
+                run = await create_agent_run(
+                    session,
+                    org_id=schedule.org_id,
+                    workspace_id=schedule.workspace_id,
+                    user_id=schedule.user_id,
+                    agent_type=schedule.agent_type,
+                    provider=schedule.provider,
+                    model=schedule.model,
+                    goal=schedule.goal,
+                    context=schedule.context,
+                    schedule_id=schedule.id,
+                    max_steps=schedule.max_steps,
+                    max_tokens=schedule.max_tokens,
+                    max_cost_usd=schedule.max_cost_usd,
+                    requires_approval=schedule.requires_approval,
+                )
+
+                schedule.last_run_at = utcnow()
+                if schedule.interval_seconds is not None:
+                    schedule.next_run_at = utcnow() + timedelta(
+                        seconds=schedule.interval_seconds
+                    )
+                else:
+                    # One-shot schedule: disable after firing.
+                    schedule.enabled = False
+
+                await session.commit()
+
+        results.append(str(run.id))
+
+    logger.info("schedule_tick enqueued %s agent runs", len(results))
+    return {"schedules_due": len(due), "runs": results}
+
+
 async def startup(ctx: dict[str, Any]) -> None:
     settings = Settings()
     engine = create_engine(settings.database_url)
@@ -109,17 +198,15 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 
 
 class WorkerSettings:
-    functions = [heartbeat, cleanup_sessions, ingest_document, purge_expired]
+    functions = [heartbeat, cleanup_sessions, ingest_document, purge_expired, run_agent]
     cron_jobs = [
         cron(cleanup_sessions, minute=17, run_at_startup=True, unique=True),
         cron(purge_expired, hour=3, minute=15, unique=True),
+        cron(schedule_tick, minute="*/5", run_at_startup=False, unique=True),
     ]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = RedisSettings.from_dsn(Settings().redis_url)
-    # arq 0.28 defaults conn_timeout to 1s. Fly -> Upstash latency can exceed
-    # that (the /ready probe has measured ~2s), which would kill the worker on
-    # a transient slow connect. Allow longer connects and retries instead.
     redis_settings.conn_timeout = 10
     redis_settings.conn_retries = 5
     redis_settings.retry_on_timeout = True

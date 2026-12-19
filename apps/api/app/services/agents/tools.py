@@ -1,35 +1,42 @@
 """Agent tool registry and built-in tools.
 
-This module provides:
-- Tool registry with permission checks (role, workspace, risk)
-- Built-in tools: web search (SearXNG), code execution (sandboxed), file ops, RAG retrieval
-- Tool execution with approval gating and audit logging
+Provides a permissioned tool registry and real executable tools:
+- ``knowledge_search``: workspace hybrid (and optional graph) retrieval
+- ``web_search``: SearXNG JSON API
+- ``web_fetch``: SSRF-protected page fetch and parse
+- ``document_read``: read an indexed workspace document
+- ``execute_code``: sandboxed Python execution (approval required)
+- ``file_read`` / ``file_write``: tenant/workspace-scoped object storage
+- ``schedule_task``: create a one-shot or recurring background run (approval required)
 """
 
 from __future__ import annotations
 
 import uuid
 from abc import ABC, abstractmethod
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings
-from app.models import User
+from app.config import Settings, get_settings
+from app.db import utcnow
+from app.errors import AppError, NotFoundError
+from app.models import Document, DocumentVersion, User
 from app.services.agents.models import (
     AgentApproval,
     AgentRun,
+    AgentSchedule,
     AgentStep,
-    AgentTool,
     AgentToolInvocation,
 )
 from app.services.agents.sandbox import run_python_code
-from app.services.rag.embeddings import HashEmbedder
-from app.services.rag.retrieval import retrieve
+from app.services.agents.untrusted import wrap_tool_result
 
 MAX_SOURCE_CHARS = 200_000
+MAX_TOOL_RESULT_CHARS = 200_000
 
 
 class ToolError(Exception):
@@ -37,6 +44,7 @@ class ToolError(Exception):
 
     def __init__(self, message: str, code: str = "TOOL_ERROR"):
         super().__init__(message)
+        self.message = message
         self.code = code
 
 
@@ -58,6 +66,8 @@ class BaseTool(ABC):
     risk: str = "low"  # low | medium | high | critical
     requires_approval: bool = False
     config_schema: dict[str, Any] | None = None
+    allowed_roles: set[str] | None = None
+    allowed_workspaces: list[uuid.UUID] | None = None
 
     @abstractmethod
     async def execute(
@@ -66,83 +76,76 @@ class BaseTool(ABC):
         run: AgentRun,
         step: AgentStep,
         args: dict[str, Any],
-        user: User,
+        user: User | None,
+        settings: Settings | None = None,
     ) -> dict[str, Any]:
         """Execute the tool and return its result."""
-        pass
 
     def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
         """Validate and normalize arguments. Override for custom validation."""
+        if not isinstance(args, dict):
+            raise ToolError("Tool arguments must be a JSON object", "INVALID_ARGS")
         return args
+
+    def to_schema(self) -> dict[str, Any]:
+        """Return the provider-neutral OpenAI function schema for this tool."""
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.config_schema
+                or {"type": "object", "properties": {}, "additionalProperties": True},
+            },
+        }
 
 
 class ToolRegistry:
-    """Registry of available tools with permission checking."""
+    """Registry of executable tools with permission checking."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._tools: dict[str, BaseTool] = {}
-        self._db_tools_cache: dict[uuid.UUID, list[AgentTool]] = {}
 
     def register(self, tool: BaseTool) -> None:
-        """Register a tool instance."""
         self._tools[tool.name] = tool
 
     def get(self, name: str) -> BaseTool | None:
-        """Get a tool by name."""
         return self._tools.get(name)
 
     async def list_available(
         self,
         session: AsyncSession,
         org_id: uuid.UUID,
-        user: User,
+        user: User | None,
         workspace_id: uuid.UUID | None = None,
         user_roles: list[str] | None = None,
     ) -> list[BaseTool]:
-        """List tools available to the user in the given context."""
-        # Load DB-registered tools for this org
-        stmt = select(AgentTool).where(
-            AgentTool.org_id == org_id,
-            AgentTool.enabled,
-        )
-        db_tools = list((await session.execute(stmt)).scalars().all())
+        """List executable tools available to the acting user/workspace.
 
-        available = []
+        DB-registered tool rows describe external/custom tools, but this
+        deployment ships no custom-tool executor. They are deliberately not
+        advertised to the model so it cannot call a tool that cannot run.
+        """
+        del session, org_id, user
+        return [
+            tool
+            for tool in self._tools.values()
+            if self._check_permissions(tool, user_roles, workspace_id, None)
+        ]
 
-        # Built-in tools (always available if permitted)
-        for tool in self._tools.values():
-            if self._check_permissions(tool, user_roles, workspace_id, None):
-                available.append(tool)
-
-        # DB-registered tools
-        for db_tool in db_tools:
-            if self._check_permissions(
-                db_tool, user_roles, workspace_id, db_tool.allowed_workspaces
-            ):
-                # Create a dynamic wrapper
-                available.append(_DBToolWrapper(db_tool))
-
-        return available
-
+    @staticmethod
     def _check_permissions(
-        self,
-        tool: BaseTool | AgentTool,
+        tool: BaseTool,
         user_roles: list[str] | None,
         workspace_id: uuid.UUID | None,
         allowed_workspaces: list[uuid.UUID] | None,
     ) -> bool:
-        """Check if user has permission to use this tool."""
-        # Workspace restriction
         if allowed_workspaces and workspace_id and workspace_id not in allowed_workspaces:
             return False
-
-        # Role restriction
-        if hasattr(tool, "allowed_roles") and tool.allowed_roles:
-            if not user_roles:
+        allowed_roles = getattr(tool, "allowed_roles", None)
+        if allowed_roles:
+            if not user_roles or not any(role in allowed_roles for role in user_roles):
                 return False
-            if not any(role in tool.allowed_roles for role in user_roles):
-                return False
-
         return True
 
     async def execute_tool(
@@ -152,34 +155,36 @@ class ToolRegistry:
         step: AgentStep,
         tool_name: str,
         args: dict[str, Any],
-        user: User,
+        user: User | None,
         user_roles: list[str],
         workspace_id: uuid.UUID | None,
+        *,
+        settings: Settings | None = None,
+        approved_approval_id: uuid.UUID | None = None,
     ) -> dict[str, Any]:
-        """Execute a tool with approval gating and audit logging."""
+        """Execute a tool with permission checks, approval gating, and audit logging."""
         tool = self.get(tool_name)
-        if not tool:
-            # Check DB-registered tools
-            stmt = select(AgentTool).where(
-                AgentTool.org_id == run.org_id,
-                AgentTool.name == tool_name,
-                AgentTool.enabled,
+        if tool is None:
+            raise ToolError(f"Tool '{tool_name}' is not available.", "TOOL_NOT_FOUND")
+        if not self._check_permissions(
+            tool,
+            user_roles,
+            workspace_id,
+            getattr(tool, "allowed_workspaces", None),
+        ):
+            raise ToolError(
+                f"You do not have permission to use tool '{tool_name}' here.",
+                "TOOL_FORBIDDEN",
             )
-            db_tool = (await session.execute(stmt)).scalar_one_or_none()
-            if db_tool:
-                tool = _DBToolWrapper(db_tool)
-            else:
-                raise ToolError(f"Tool '{tool_name}' not found", "TOOL_NOT_FOUND")
 
-        # Validate args
         try:
-            validated_args = tool.validate_args(args)
-        except Exception as e:
-            raise ToolError(f"Invalid arguments: {e}", "INVALID_ARGS") from e
+            validated_args = tool.validate_args(args or {})
+        except ToolError:
+            raise
+        except Exception as exc:
+            raise ToolError(f"Invalid arguments: {exc}", "INVALID_ARGS") from exc
 
-        # Check approval requirement
-        approval_id = None
-        if tool.requires_approval:
+        if tool.requires_approval and approved_approval_id is None:
             approval = AgentApproval(
                 org_id=run.org_id,
                 run_id=run.id,
@@ -190,16 +195,17 @@ class ToolRegistry:
             )
             session.add(approval)
             await session.flush()
-            approval_id = approval.id
-            raise ToolApprovalRequired(tool_name, validated_args, approval_id)
+            raise ToolApprovalRequired(tool_name, validated_args, approval.id)
 
-        # Execute
-        start = datetime.utcnow()
+        resolved_settings = settings or get_settings()
+        started = utcnow()
         try:
-            result = await tool.execute(session, run, step, validated_args, user)
-            latency_ms = int((datetime.utcnow() - start).total_seconds() * 1000)
-
-            # Log invocation
+            result = await tool.execute(
+                session, run, step, validated_args, user, resolved_settings
+            )
+            if not isinstance(result, dict):
+                result = {"result": result}
+            latency_ms = int((utcnow() - started).total_seconds() * 1000)
             invocation = AgentToolInvocation(
                 org_id=run.org_id,
                 run_id=run.id,
@@ -208,67 +214,54 @@ class ToolRegistry:
                 tool_args=validated_args,
                 tool_result=result,
                 approved=True,
-                approval_id=approval_id,
-                actor_id=user.id,
+                approval_id=approved_approval_id,
+                actor_id=user.id if user is not None else run.user_id,
                 latency_ms=latency_ms,
             )
             session.add(invocation)
-
             return result
-
-        except Exception as e:
-            latency_ms = int((datetime.utcnow() - start).total_seconds() * 1000)
-            invocation = AgentToolInvocation(
-                org_id=run.org_id,
-                run_id=run.id,
-                step_id=step.id,
-                tool_name=tool_name,
-                tool_args=validated_args,
-                tool_result=None,
-                approved=True,
-                approval_id=approval_id,
-                actor_id=user.id,
-                latency_ms=latency_ms,
-                error=str(e),
+        except ToolError as exc:
+            latency_ms = int((utcnow() - started).total_seconds() * 1000)
+            session.add(
+                AgentToolInvocation(
+                    org_id=run.org_id,
+                    run_id=run.id,
+                    step_id=step.id,
+                    tool_name=tool_name,
+                    tool_args=validated_args,
+                    tool_result=None,
+                    approved=True,
+                    approval_id=approved_approval_id,
+                    actor_id=user.id if user is not None else run.user_id,
+                    latency_ms=latency_ms,
+                    error=exc.message,
+                )
             )
-            session.add(invocation)
             raise
-
-
-class _DBToolWrapper(BaseTool):
-    """Wrapper for DB-registered tools that delegates to a handler."""
-
-    def __init__(self, db_tool: AgentTool):
-        self.db_tool = db_tool
-        self.name = db_tool.name
-        self.description = db_tool.description
-        self.risk = db_tool.risk
-        self.requires_approval = db_tool.requires_approval
-        self.config_schema = db_tool.config_schema
-        self.allowed_roles = db_tool.allowed_roles
-        self.allowed_workspaces = db_tool.allowed_workspaces
-
-    async def execute(
-        self,
-        session: AsyncSession,
-        run: AgentRun,
-        step: AgentStep,
-        args: dict[str, Any],
-        user: User,
-    ) -> dict[str, Any]:
-        # DB tools need a handler - for now return a placeholder
-        # In production, this would call an MCP server or custom handler
-        return {
-            "status": "not_implemented",
-            "message": f"DB tool '{self.name}' execution not implemented",
-        }
-
-    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
-        # Could validate against config_schema here
-        return args
+        except Exception as exc:  # noqa: BLE001 - record failure for audit, surface typed tool error
+            latency_ms = int((utcnow() - started).total_seconds() * 1000)
+            session.add(
+                AgentToolInvocation(
+                    org_id=run.org_id,
+                    run_id=run.id,
+                    step_id=step.id,
+                    tool_name=tool_name,
+                    tool_args=validated_args,
+                    tool_result=None,
+                    approved=True,
+                    approval_id=approved_approval_id,
+                    actor_id=user.id if user is not None else run.user_id,
+                    latency_ms=latency_ms,
+                    error=str(exc)[:1000],
+                )
+            )
+            raise ToolError(
+                f"Tool '{tool_name}' failed unexpectedly.", "TOOL_EXECUTION_FAILED"
+            ) from exc
 
 
 # ===================== Built-in Tools =====================
+
 
 class WebSearchTool(BaseTool):
     """Search the web via SearXNG."""
@@ -277,7 +270,6 @@ class WebSearchTool(BaseTool):
     description = "Search the web for current information. Returns top results with snippets and URLs."
     risk = "low"
     requires_approval = False
-
     config_schema = {
         "type": "object",
         "properties": {
@@ -288,11 +280,11 @@ class WebSearchTool(BaseTool):
     }
 
     def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
-        query = args.get("query", "").strip()
+        query = str(args.get("query", "")).strip()
         if not query:
             raise ToolError("Query cannot be empty", "EMPTY_QUERY")
         limit = args.get("limit", 10)
-        if not isinstance(limit, int) or limit < 1 or limit > 20:
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1 or limit > 20:
             limit = 10
         return {"query": query, "limit": limit}
 
@@ -302,24 +294,41 @@ class WebSearchTool(BaseTool):
         run: AgentRun,
         step: AgentStep,
         args: dict[str, Any],
-        user: User,
+        user: User | None,
+        settings: Settings | None = None,
     ) -> dict[str, Any]:
+        del session, run, step, user
         import httpx
 
-        settings = get_settings()
-        searxng_url = getattr(settings, "SEARXNG_URL", "http://searxng:8080")
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.get(
-                f"{searxng_url}/search",
-                params={
-                    "q": args["query"],
-                    "format": "json",
-                    "categories": "general",
-                    "safesearch": "1",
-                },
+        settings = settings or get_settings()
+        base_url = (settings.searxng_url or "").strip().rstrip("/")
+        if not base_url:
+            raise ToolError(
+                "Web search is not configured. Set SEARXNG_URL to enable it.",
+                "TOOL_NOT_CONFIGURED",
             )
-            resp.raise_for_status()
-            data = resp.json()
+        try:
+            async with httpx.AsyncClient(timeout=settings.agent_tool_timeout_seconds) as client:
+                response = await client.get(
+                    f"{base_url}/search",
+                    params={
+                        "q": args["query"],
+                        "format": "json",
+                        "categories": "general",
+                        "safesearch": "1",
+                    },
+                )
+                response.raise_for_status()
+                data = response.json()
+        except httpx.HTTPError as exc:
+            raise ToolError(
+                "Web search request failed. Check SEARXNG_URL and try again.",
+                "WEB_SEARCH_FAILED",
+            ) from exc
+        except ValueError as exc:
+            raise ToolError(
+                "Web search returned an invalid response.", "WEB_SEARCH_FAILED"
+            ) from exc
 
         results = data.get("results", [])[: args["limit"]]
         return {
@@ -328,39 +337,43 @@ class WebSearchTool(BaseTool):
                 {
                     "title": r.get("title"),
                     "url": r.get("url"),
-                    "snippet": r.get("content", "")[:500],
+                    "snippet": str(r.get("content", ""))[:500],
                 }
                 for r in results
+                if isinstance(r, dict)
             ],
         }
 
 
 class KnowledgeSearchTool(BaseTool):
-    """Search workspace documents via RAG."""
+    """Search workspace documents via hybrid (and optional graph) retrieval."""
 
     name = "knowledge_search"
-    description = "Search the workspace's indexed documents for relevant information."
+    description = (
+        "Search the workspace's indexed documents for relevant information with citations."
+    )
     risk = "low"
     requires_approval = False
-
     config_schema = {
         "type": "object",
         "properties": {
             "query": {"type": "string", "description": "Search query"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 6},
-            "workspace_id": {"type": "string", "format": "uuid"},
         },
-        "required": ["query", "workspace_id"],
+        "required": ["query"],
     }
 
     def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
-        query = args.get("query", "").strip()
+        query = str(args.get("query", "")).strip()
         if not query:
             raise ToolError("Query cannot be empty", "EMPTY_QUERY")
         limit = args.get("limit", 6)
-        if not isinstance(limit, int) or limit < 1 or limit > 20:
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1 or limit > 20:
             limit = 6
-        return {"query": query, "limit": limit, "workspace_id": args["workspace_id"]}
+        validated: dict[str, Any] = {"query": query, "limit": limit}
+        if args.get("workspace_id"):
+            validated["workspace_id"] = str(args["workspace_id"])
+        return validated
 
     async def execute(
         self,
@@ -368,34 +381,238 @@ class KnowledgeSearchTool(BaseTool):
         run: AgentRun,
         step: AgentStep,
         args: dict[str, Any],
-        user: User,
+        user: User | None,
+        settings: Settings | None = None,
     ) -> dict[str, Any]:
-        # Use hash embedder for simplicity (no external dependencies)
-        embedder = HashEmbedder(get_settings().embedding_dim)
-        embedding = embedder.embed_sync([args["query"]])[0]
-        results = await retrieve(
+        del step, user
+        from app.services.graph.retrieval import retrieve_graph_context
+        from app.services.rag.embeddings import build_embedder
+        from app.services.rag.rerank import build_reranker
+        from app.services.rag.retrieval import citation_to_dict, retrieve
+
+        settings = settings or get_settings()
+        if args.get("workspace_id"):
+            try:
+                requested_ws = uuid.UUID(str(args["workspace_id"]))
+            except ValueError as exc:
+                raise ToolError("workspace_id must be a valid UUID", "INVALID_ARGS") from exc
+            if requested_ws != run.workspace_id:
+                raise ToolError(
+                    "knowledge_search can only read the active workspace.",
+                    "TOOL_FORBIDDEN",
+                )
+        embedder = await build_embedder(
+            session, settings, org_id=run.org_id, workspace_id=run.workspace_id
+        )
+        reranker = await build_reranker(
+            session, settings, org_id=run.org_id, workspace_id=run.workspace_id
+        )
+        citations = await retrieve(
             session,
-            workspace_id=uuid.UUID(args["workspace_id"]),
-            query_text=args["query"],
-            query_vector=embedding,
+            settings,
+            embedder,
+            reranker=reranker,
+            org_id=run.org_id,
+            workspace_id=run.workspace_id,
+            query=args["query"],
             limit=args["limit"],
         )
-        return {
+        payload: dict[str, Any] = {
             "query": args["query"],
-            "results": [
-                {
-                    "chunk_id": str(r.chunk_id),
-                    "document_id": str(r.document_id),
-                    "document_title": r.document_title,
-                    "heading_path": r.heading_path,
-                    "page": r.page,
-                    "section": r.section,
-                    "snippet": r.content[:500],
-                    "score": float(r.score),
-                    "source_uri": r.source_uri,
-                }
-                for r in results
-            ],
+            "results": [citation_to_dict(citation) for citation in citations],
+        }
+        if settings.graph_rag_enabled:
+            graph = await retrieve_graph_context(args["query"], org_id=str(run.org_id))
+            if graph.context_text:
+                payload["graph_context"] = graph.context_text
+                payload["graph_paths"] = graph.paths
+                payload["graph_entity_count"] = len(graph.entities)
+                payload["graph_edge_count"] = len(graph.edges)
+        return payload
+
+
+class WebFetchTool(BaseTool):
+    """Fetch and extract a public web page with SSRF protection."""
+
+    name = "web_fetch"
+    description = "Fetch a public http(s) URL and return its extracted text content."
+    risk = "low"
+    requires_approval = False
+    config_schema = {
+        "type": "object",
+        "properties": {
+            "url": {"type": "string", "description": "Public http(s) URL to fetch"},
+            "max_chars": {
+                "type": "integer",
+                "minimum": 500,
+                "maximum": 100000,
+                "default": 20000,
+            },
+        },
+        "required": ["url"],
+    }
+
+    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        url = str(args.get("url", "")).strip()
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise ToolError("URL must be an absolute http(s) URL", "INVALID_ARGS")
+        max_chars = args.get("max_chars", 20000)
+        if (
+            not isinstance(max_chars, int)
+            or isinstance(max_chars, bool)
+            or max_chars < 500
+            or max_chars > 100000
+        ):
+            max_chars = 20000
+        return {"url": url, "max_chars": max_chars}
+
+    async def execute(
+        self,
+        session: AsyncSession,
+        run: AgentRun,
+        step: AgentStep,
+        args: dict[str, Any],
+        user: User | None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        del session, run, step, user
+        import asyncio
+
+        from app.services.rag.fetch import fetch_url
+        from app.services.rag.parsers import parse_document
+
+        settings = settings or get_settings()
+        try:
+            fetched = await fetch_url(
+                args["url"], settings, max_bytes=settings.agent_web_fetch_max_bytes
+            )
+        except AppError as exc:
+            raise ToolError(exc.message, exc.code) from exc
+        content_type = (fetched.content_type or "").lower()
+        if "html" in content_type:
+            filename = "page.html"
+        elif "pdf" in content_type:
+            filename = "page.pdf"
+        elif "text" in content_type or "json" in content_type or "xml" in content_type:
+            filename = "page.txt"
+        else:
+            filename = "page.txt"
+        try:
+            parsed = await asyncio.to_thread(
+                parse_document, fetched.data, filename, fetched.content_type
+            )
+            text = "\n\n".join(section.text for section in parsed.sections)
+            title = fetched.title or parsed.title
+        except AppError:
+            text = fetched.data.decode("utf-8", errors="replace")
+            title = fetched.title
+        limit = args["max_chars"]
+        return {
+            "url": fetched.final_url,
+            "content_type": fetched.content_type,
+            "title": title,
+            "content": text[:limit],
+            "truncated": len(text) > limit,
+        }
+
+
+class DocumentReadTool(BaseTool):
+    """Read an indexed document from the current workspace."""
+
+    name = "document_read"
+    description = "Read the text of a document in the current workspace by document_id."
+    risk = "low"
+    requires_approval = False
+    config_schema = {
+        "type": "object",
+        "properties": {
+            "document_id": {"type": "string", "description": "Document UUID"},
+            "max_chars": {
+                "type": "integer",
+                "minimum": 500,
+                "maximum": 100000,
+                "default": 20000,
+            },
+        },
+        "required": ["document_id"],
+    }
+
+    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        raw_id = str(args.get("document_id", "")).strip()
+        try:
+            document_id = uuid.UUID(raw_id)
+        except ValueError as exc:
+            raise ToolError("document_id must be a valid UUID", "INVALID_ARGS") from exc
+        max_chars = args.get("max_chars", 20000)
+        if (
+            not isinstance(max_chars, int)
+            or isinstance(max_chars, bool)
+            or max_chars < 500
+            or max_chars > 100000
+        ):
+            max_chars = 20000
+        return {"document_id": str(document_id), "max_chars": max_chars}
+
+    async def execute(
+        self,
+        session: AsyncSession,
+        run: AgentRun,
+        step: AgentStep,
+        args: dict[str, Any],
+        user: User | None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        del step, user
+        import asyncio
+
+        from app.services.rag.parsers import parse_document
+        from app.services.rag.storage import get_storage
+
+        settings = settings or get_settings()
+        document = (
+            await session.execute(
+                select(Document).where(
+                    Document.id == uuid.UUID(args["document_id"]),
+                    Document.org_id == run.org_id,
+                    Document.workspace_id == run.workspace_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if document is None:
+            raise ToolError("Document not found in this workspace.", "DOCUMENT_NOT_FOUND")
+        version = (
+            await session.execute(
+                select(DocumentVersion)
+                .where(DocumentVersion.document_id == document.id)
+                .order_by(DocumentVersion.version.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        object_key = version.object_key if version is not None else document.object_key
+        filename = object_key.rsplit("/", 1)[-1]
+        content_type = version.content_type if version is not None else None
+        storage = get_storage(settings)
+        try:
+            data = await storage.get(object_key)
+        except NotFoundError as exc:
+            raise ToolError("Stored document content was not found.", "DOCUMENT_NOT_FOUND") from exc
+        except AppError as exc:
+            raise ToolError(exc.message, exc.code) from exc
+        try:
+            parsed = await asyncio.to_thread(parse_document, data, filename, content_type)
+            text = "\n\n".join(section.text for section in parsed.sections)
+        except AppError:
+            text = data.decode("utf-8", errors="replace")
+        limit = args["max_chars"]
+        return {
+            "document_id": str(document.id),
+            "title": document.title,
+            "source_type": document.source_type,
+            "uri": document.uri,
+            "version": version.version if version is not None else document.current_version,
+            "content": text[:limit],
+            "truncated": len(text) > limit,
         }
 
 
@@ -403,10 +620,12 @@ class CodeExecutionTool(BaseTool):
     """Execute Python code in a sandboxed subprocess."""
 
     name = "execute_code"
-    description = "Execute Python code in an isolated sandbox. Returns stdout, stderr, and any returned value."
+    description = (
+        "Execute Python code in an isolated sandbox. Returns stdout, stderr, and exit code."
+    )
     risk = "high"
-    requires_approval = True  # Code execution always requires approval
-
+    requires_approval = True
+    allowed_roles = {"owner", "admin", "member"}
     config_schema = {
         "type": "object",
         "properties": {
@@ -417,16 +636,15 @@ class CodeExecutionTool(BaseTool):
     }
 
     def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
-        code = args.get("code", "").strip()
+        code = str(args.get("code", "")).strip()
         if not code:
             raise ToolError("Code cannot be empty", "EMPTY_CODE")
         if len(code) > MAX_SOURCE_CHARS:
             raise ToolError(
-                f"Code exceeds the {MAX_SOURCE_CHARS}-character limit",
-                "CODE_TOO_LARGE",
+                f"Code exceeds the {MAX_SOURCE_CHARS}-character limit", "CODE_TOO_LARGE"
             )
         timeout = args.get("timeout", 30)
-        if not isinstance(timeout, int) or timeout < 1 or timeout > 60:
+        if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout < 1 or timeout > 60:
             timeout = 30
         return {"code": code, "timeout": timeout}
 
@@ -436,33 +654,66 @@ class CodeExecutionTool(BaseTool):
         run: AgentRun,
         step: AgentStep,
         args: dict[str, Any],
-        user: User,
+        user: User | None,
+        settings: Settings | None = None,
     ) -> dict[str, Any]:
-        settings = get_settings()
+        del session, run, step, user
+        settings = settings or get_settings()
         return await run_python_code(
             args["code"],
-            timeout_seconds=args["timeout"],
+            timeout_seconds=min(args["timeout"], settings.agent_code_timeout_seconds),
             memory_mb=settings.agent_code_memory_mb,
             max_output_chars=settings.agent_code_max_output_chars,
         )
 
 
+def _agent_object_key(run: AgentRun, object_key: str) -> str:
+    key = str(object_key or "").strip().lstrip("/")
+    if not key or "\\" in key:
+        raise ToolError("Invalid object key", "INVALID_OBJECT_KEY")
+    parts = [part for part in key.split("/") if part not in {"", "."}]
+    if not parts or any(part == ".." for part in parts):
+        raise ToolError("Invalid object key", "INVALID_OBJECT_KEY")
+    return f"agent/{run.org_id}/{run.workspace_id}/{'/'.join(parts)}"
+
+
 class FileReadTool(BaseTool):
-    """Read a file from the workspace's object storage."""
+    """Read a file from the workspace's agent storage namespace."""
 
     name = "file_read"
-    description = "Read a file from the workspace's object storage by object key."
+    description = "Read a UTF-8 text file from this workspace's agent file storage."
     risk = "low"
     requires_approval = False
-
     config_schema = {
         "type": "object",
         "properties": {
-            "object_key": {"type": "string", "description": "Object key in storage"},
-            "max_bytes": {"type": "integer", "minimum": 1, "maximum": 10485760, "default": 1048576},
+            "object_key": {
+                "type": "string",
+                "description": "Relative object key in this workspace's agent storage",
+            },
+            "max_bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10485760,
+                "default": 1048576,
+            },
         },
         "required": ["object_key"],
     }
+
+    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        key = str(args.get("object_key", "")).strip()
+        if not key:
+            raise ToolError("object_key cannot be empty", "INVALID_ARGS")
+        max_bytes = args.get("max_bytes", 1048576)
+        if (
+            not isinstance(max_bytes, int)
+            or isinstance(max_bytes, bool)
+            or max_bytes < 1
+            or max_bytes > 10_485_760
+        ):
+            max_bytes = 1048576
+        return {"object_key": key, "max_bytes": max_bytes}
 
     async def execute(
         self,
@@ -470,58 +721,229 @@ class FileReadTool(BaseTool):
         run: AgentRun,
         step: AgentStep,
         args: dict[str, Any],
-        user: User,
+        user: User | None,
+        settings: Settings | None = None,
     ) -> dict[str, Any]:
-        from app.services.rag.storage import get_storage_backend
+        del session, step, user
+        from app.services.rag.storage import get_storage
 
-        storage = get_storage_backend()
-        content = await storage.read(args["object_key"], max_bytes=args.get("max_bytes", 1048576))
-        return {"object_key": args["object_key"], "content": content}
+        settings = settings or get_settings()
+        stored_key = _agent_object_key(run, args["object_key"])
+        try:
+            data = await get_storage(settings).get(stored_key)
+        except NotFoundError as exc:
+            raise ToolError("File not found", "OBJECT_NOT_FOUND") from exc
+        except AppError as exc:
+            raise ToolError(exc.message, exc.code) from exc
+        limit = args["max_bytes"]
+        return {
+            "object_key": args["object_key"],
+            "content": data[:limit].decode("utf-8", errors="replace"),
+            "bytes": len(data),
+            "truncated": len(data) > limit,
+        }
 
 
 class FileWriteTool(BaseTool):
-    """Write a file to the workspace's object storage."""
+    """Write a file to the workspace's agent storage namespace."""
 
     name = "file_write"
-    description = "Write content to the workspace's object storage."
+    description = "Write UTF-8 text content to a file in this workspace's agent file storage."
     risk = "medium"
     requires_approval = True
-
+    allowed_roles = {"owner", "admin", "member"}
     config_schema = {
         "type": "object",
         "properties": {
-            "object_key": {"type": "string", "description": "Object key in storage"},
-            "content": {"type": "string", "description": "Content to write"},
+            "object_key": {
+                "type": "string",
+                "description": "Relative object key in this workspace's agent storage",
+            },
+            "content": {"type": "string", "description": "UTF-8 text content to write"},
             "content_type": {"type": "string", "default": "text/plain"},
         },
         "required": ["object_key", "content"],
     }
 
+    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        key = str(args.get("object_key", "")).strip()
+        if not key:
+            raise ToolError("object_key cannot be empty", "INVALID_ARGS")
+        content = args.get("content")
+        if not isinstance(content, str):
+            raise ToolError("content must be a string", "INVALID_ARGS")
+        if len(content) > MAX_SOURCE_CHARS:
+            raise ToolError(
+                f"Content exceeds the {MAX_SOURCE_CHARS}-character limit", "CONTENT_TOO_LARGE"
+            )
+        content_type = str(args.get("content_type") or "text/plain")[:120]
+        return {"object_key": key, "content": content, "content_type": content_type}
+
     async def execute(
         self,
         session: AsyncSession,
         run: AgentRun,
         step: AgentStep,
         args: dict[str, Any],
-        user: User,
+        user: User | None,
+        settings: Settings | None = None,
     ) -> dict[str, Any]:
-        from app.services.rag.storage import get_storage_backend
+        del session, step, user
+        from app.services.rag.storage import get_storage
 
-        storage = get_storage_backend()
-        await storage.write(
-            args["object_key"],
-            args["content"].encode("utf-8"),
-            content_type=args.get("content_type", "text/plain"),
+        settings = settings or get_settings()
+        stored_key = _agent_object_key(run, args["object_key"])
+        data = args["content"].encode("utf-8")
+        try:
+            await get_storage(settings).put(stored_key, data, args["content_type"])
+        except AppError as exc:
+            raise ToolError(exc.message, exc.code) from exc
+        return {
+            "object_key": args["object_key"],
+            "storage_key": stored_key,
+            "bytes": len(data),
+            "status": "written",
+        }
+
+
+class ScheduleTaskTool(BaseTool):
+    """Create a one-shot or recurring background agent run."""
+
+    name = "schedule_task"
+    description = (
+        "Schedule a background agent run for later or on a recurring interval. "
+        "Requires human approval."
+    )
+    risk = "medium"
+    requires_approval = True
+    allowed_roles = {"owner", "admin", "member"}
+    config_schema = {
+        "type": "object",
+        "properties": {
+            "goal": {"type": "string", "description": "Goal for the scheduled run"},
+            "agent_type": {"type": "string", "default": "general"},
+            "delay_minutes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10080,
+                "description": "Run this many minutes from now",
+            },
+            "run_at": {
+                "type": "string",
+                "description": "ISO-8601 timestamp for the first run (UTC if no offset)",
+            },
+            "interval_minutes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 43200,
+                "description": "Repeat every N minutes; omit for a one-shot run",
+            },
+        },
+        "required": ["goal"],
+    }
+
+    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        goal = str(args.get("goal", "")).strip()
+        if not goal:
+            raise ToolError("goal cannot be empty", "INVALID_ARGS")
+        if len(goal) > 8000:
+            raise ToolError("goal is too long", "INVALID_ARGS")
+        agent_type = str(args.get("agent_type") or "general").strip()[:60] or "general"
+        now = utcnow()
+        when: datetime | None = None
+        if args.get("run_at"):
+            raw = str(args["run_at"]).strip()
+            try:
+                when = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ToolError("run_at must be an ISO-8601 timestamp", "INVALID_ARGS") from exc
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=UTC)
+        elif args.get("delay_minutes") is not None:
+            delay = args.get("delay_minutes")
+            if not isinstance(delay, int) or isinstance(delay, bool) or delay < 1 or delay > 10080:
+                raise ToolError("delay_minutes must be between 1 and 10080", "INVALID_ARGS")
+            when = now + timedelta(minutes=delay)
+        else:
+            when = now + timedelta(minutes=1)
+        if when <= now:
+            raise ToolError("Scheduled time must be in the future", "INVALID_ARGS")
+        interval_seconds: int | None = None
+        if args.get("interval_minutes") is not None:
+            interval = args.get("interval_minutes")
+            if (
+                not isinstance(interval, int)
+                or isinstance(interval, bool)
+                or interval < 1
+                or interval > 43200
+            ):
+                raise ToolError(
+                    "interval_minutes must be between 1 and 43200", "INVALID_ARGS"
+                )
+            interval_seconds = interval * 60
+        return {
+            "goal": goal,
+            "agent_type": agent_type,
+            "run_at": when.isoformat(),
+            "interval_seconds": interval_seconds,
+        }
+
+    async def execute(
+        self,
+        session: AsyncSession,
+        run: AgentRun,
+        step: AgentStep,
+        args: dict[str, Any],
+        user: User | None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        del step, user, settings
+        when = datetime.fromisoformat(args["run_at"])
+        schedule = AgentSchedule(
+            org_id=run.org_id,
+            workspace_id=run.workspace_id,
+            user_id=run.user_id,
+            agent_type=args["agent_type"],
+            goal=args["goal"],
+            context=None,
+            provider=run.provider,
+            model=run.model,
+            max_steps=run.max_steps,
+            max_tokens=run.max_tokens,
+            max_cost_usd=run.max_cost_usd,
+            requires_approval=run.requires_approval,
+            interval_seconds=args["interval_seconds"],
+            next_run_at=when,
+            enabled=True,
         )
-        return {"object_key": args["object_key"], "status": "written"}
+        session.add(schedule)
+        await session.flush()
+        return {
+            "schedule_id": str(schedule.id),
+            "next_run_at": when.isoformat(),
+            "interval_seconds": args["interval_seconds"],
+            "enabled": True,
+        }
+
+
+def summarize_result_for_model(result: dict[str, Any]) -> str:
+    """Serialize a tool result and enforce the transport cap before framing."""
+    framed = wrap_tool_result("tool", result)
+    if len(framed) <= MAX_TOOL_RESULT_CHARS:
+        return framed
+    # Re-frame with a truncated string payload so the delimiter stays intact.
+    return wrap_tool_result(
+        "tool", framed[:MAX_TOOL_RESULT_CHARS] + "\n[truncated]"
+    )
 
 
 # Global registry instance
 tool_registry = ToolRegistry()
-
-# Register built-in tools
 tool_registry.register(WebSearchTool())
+tool_registry.register(WebFetchTool())
 tool_registry.register(KnowledgeSearchTool())
+tool_registry.register(DocumentReadTool())
 tool_registry.register(CodeExecutionTool())
 tool_registry.register(FileReadTool())
 tool_registry.register(FileWriteTool())
+tool_registry.register(ScheduleTaskTool())

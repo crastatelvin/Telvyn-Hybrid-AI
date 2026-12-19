@@ -20,7 +20,9 @@ from app.db import TenantContext, tenant_context, utcnow
 from app.errors import AppError, ProviderError
 from app.models import Conversation, Message, ProviderCredential, UsageEvent
 from app.schemas import MessageOut
+from app.services.agents.untrusted import wrap_untrusted
 from app.services.crypto import SecretBox, SecretBoxError
+from app.services.graph.retrieval import retrieve_graph_context
 from app.services.providers.base import ChatMessage, ChatProvider, Usage
 from app.services.providers.registry import build_provider, get_spec
 from app.services.rag.embeddings import build_embedder
@@ -212,6 +214,26 @@ async def prepare_chat(
             # Knowledge context goes right after the system prompt so it is
             # never trimmed away with older chat history.
             messages.insert(1, _knowledge_context_message(citations))
+
+    # Graph RAG: inject retrieved graph context as untrusted data when enabled.
+    if use_knowledge and settings.graph_rag_enabled:
+        graph = await retrieve_graph_context(
+            user_content,
+            org_id=str(org_id),
+        )
+        if graph.context_text:
+            graph_message = ChatMessage(
+                role="system",
+                content=wrap_untrusted(
+                    f"graph:{workspace_id}",
+                    graph.context_text,
+                ),
+            )
+            # Insert after the knowledge context (position 2 if knowledge was
+            # added, otherwise position 1).
+            insert_at = 2 if citations else 1
+            messages.insert(insert_at, graph_message)
+
     return PreparedChat(
         provider=provider, model=model, adapter=adapter, messages=messages, citations=citations
     )

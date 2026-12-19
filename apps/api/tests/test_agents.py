@@ -334,7 +334,18 @@ class TestAgentAPI:
         }, headers=member_headers)
         assert resp.status_code == 403
 
-    async def test_agent_run_execute_pending(self, client: httpx.AsyncClient, auth_headers: dict, workspace_id: str):
+    async def test_agent_run_execute_pending(self, client: httpx.AsyncClient, auth_headers: dict, workspace_id: str, monkeypatch: pytest.MonkeyPatch):
+        # Monkeypatch the provider so no real upstream call is made.
+        class _FakeAgentProvider:
+            async def complete_with_tools(self, messages, tools, model, *, max_tokens, temperature):
+                from app.services.providers.base import CompletionResult
+                return CompletionResult(content="I have completed the task.", tool_calls=[])
+
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider",
+            lambda *a, **k: _FakeAgentProvider(),
+        )
+
         create_resp = await client.post(f"/api/v1/agents/runs?workspace_id={workspace_id}", json={
             "agent_type": "general",
             "goal": "Test execution",
@@ -345,7 +356,7 @@ class TestAgentAPI:
         resp = await client.post(url, headers=auth_headers)
         assert resp.status_code == 200
         data = resp.json()
-        # Status should change from pending to running
+        # Status should change from pending to running/completed
         assert data["status"] in ("running", "waiting_approval", "completed")
 
 

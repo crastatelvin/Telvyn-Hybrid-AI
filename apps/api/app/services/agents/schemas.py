@@ -14,8 +14,12 @@ class AgentRunCreate(BaseModel):
     goal: str = Field(min_length=1, max_length=8000)
     conversation_id: uuid.UUID | None = None
     context: dict[str, Any] | None = None
+    provider: str | None = None
+    model: str | None = None
+    schedule_id: uuid.UUID | None = None
+    replay_of_run_id: uuid.UUID | None = None
     max_steps: int = Field(default=20, ge=1, le=100)
-    max_tokens: int = Field(default=100000, ge=1000, le=1000000)
+    max_tokens: int = Field(default=100_000, ge=1_000, le=1_000_000)
     max_cost_usd: float | None = Field(default=None, ge=0.01, le=1000.0)
     requires_approval: bool = False
 
@@ -23,7 +27,7 @@ class AgentRunCreate(BaseModel):
 class AgentRunUpdate(BaseModel):
     goal: str | None = Field(default=None, min_length=1, max_length=8000)
     max_steps: int | None = Field(default=None, ge=1, le=100)
-    max_tokens: int | None = Field(default=None, ge=1000, le=1000000)
+    max_tokens: int | None = Field(default=None, ge=1_000, le=1_000_000)
     max_cost_usd: float | None = Field(default=None, ge=0.01, le=1000.0)
 
 
@@ -36,6 +40,10 @@ class AgentRunOut(BaseModel):
     conversation_id: uuid.UUID | None
     user_id: uuid.UUID | None
     agent_type: str
+    provider: str | None
+    model: str | None
+    schedule_id: uuid.UUID | None
+    replay_of_run_id: uuid.UUID | None
     status: str
     goal: str
     context: dict[str, Any] | None
@@ -175,3 +183,70 @@ class AgentResumeRequest(BaseModel):
 
 class AgentCancelRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=1000)
+
+
+# ---------------------------------------------------------------------------
+# Schedules
+# ---------------------------------------------------------------------------
+
+
+class AgentScheduleCreate(BaseModel):
+    agent_type: str = Field(min_length=1, max_length=60)
+    goal: str = Field(min_length=1, max_length=8000)
+    context: dict[str, Any] | None = None
+    provider: str | None = None
+    model: str | None = None
+    max_steps: int = Field(default=20, ge=1, le=100)
+    max_tokens: int = Field(default=100_000, ge=1_000, le=1_000_000)
+    max_cost_usd: float | None = Field(default=None, ge=0.01, le=1000.0)
+    requires_approval: bool = False
+    interval_seconds: int | None = Field(default=None, ge=60, le=43_200)
+    next_run_at: datetime
+    enabled: bool = True
+
+
+class AgentScheduleUpdate(BaseModel):
+    goal: str | None = Field(default=None, min_length=1, max_length=8000)
+    agent_type: str | None = Field(default=None, min_length=1, max_length=60)
+    provider: str | None = None
+    model: str | None = None
+    max_steps: int | None = Field(default=None, ge=1, le=100)
+    max_tokens: int | None = Field(default=None, ge=1_000, le=1_000_000)
+    max_cost_usd: float | None = Field(default=None, ge=0.01, le=1000.0)
+    requires_approval: bool | None = None
+    interval_seconds: int | None = Field(default=None, ge=60, le=43_200)
+    next_run_at: datetime | None = None
+    enabled: bool | None = None
+
+
+class AgentScheduleOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    org_id: uuid.UUID
+    workspace_id: uuid.UUID
+    user_id: uuid.UUID | None
+    agent_type: str
+    provider: str | None
+    model: str | None
+    context: dict[str, Any] | None
+    max_steps: int
+    max_tokens: int
+    max_cost_usd: float | None
+    requires_approval: bool
+    interval_seconds: int | None
+    next_run_at: datetime
+    last_run_at: datetime | None
+    enabled: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# Replay
+# ---------------------------------------------------------------------------
+
+
+class AgentReplayRequest(BaseModel):
+    """Create a replay run of an existing run."""
+    reason: str | None = Field(default=None, max_length=2000)

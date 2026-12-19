@@ -250,3 +250,128 @@ export type ExtractionRun = {
   created_at: string;
   completed_at: string | null;
 };
+
+// ---------------------------------------------------------------------------
+// Agent runtime
+// ---------------------------------------------------------------------------
+
+export type AgentStep = {
+  id: string;
+  org_id: string;
+  run_id: string;
+  step_number: number;
+  kind: string;
+  name: string;
+  status: string;
+  input: Record<string, unknown> | null;
+  output: Record<string, unknown> | null;
+  error: string | null;
+  tokens_used: number;
+  cost_usd: number;
+  latency_ms: number | null;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+};
+
+export type AgentApproval = {
+  id: string;
+  org_id: string;
+  run_id: string;
+  step_id: string | null;
+  action: string;
+  reason: string | null;
+  actor_id: string | null;
+  tool_name: string | null;
+  tool_args: Record<string, unknown> | null;
+  created_at: string;
+  decided_at: string | null;
+};
+
+export type AgentToolInvocation = {
+  id: string;
+  org_id: string;
+  run_id: string;
+  step_id: string;
+  tool_name: string;
+  tool_args: Record<string, unknown> | null;
+  tool_result: Record<string, unknown> | null;
+  approved: boolean;
+  approval_id: string | null;
+  actor_id: string | null;
+  latency_ms: number | null;
+  error: string | null;
+  created_at: string;
+};
+
+export type AgentRun = {
+  id: string;
+  org_id: string;
+  workspace_id: string;
+  conversation_id: string | null;
+  user_id: string | null;
+  agent_type: string;
+  provider: string | null;
+  model: string | null;
+  schedule_id: string | null;
+  replay_of_run_id: string | null;
+  status: string;
+  goal: string;
+  context: Record<string, unknown> | null;
+  state: Record<string, unknown> | null;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  max_steps: number;
+  max_tokens: number;
+  max_cost_usd: number | null;
+  requires_approval: boolean;
+  approval_action: string | null;
+  approval_actor_id: string | null;
+  approval_reason: string | null;
+  approval_at: string | null;
+  step_count: number;
+  tokens_used: number;
+  cost_usd: number;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+};
+
+export type AgentRunDetail = AgentRun & {
+  steps: AgentStep[];
+};
+
+export type AgentSchedule = {
+  id: string;
+  org_id: string;
+  workspace_id: string;
+  user_id: string | null;
+  agent_type: string;
+  provider: string | null;
+  model: string | null;
+  context: Record<string, unknown> | null;
+  max_steps: number;
+  max_tokens: number;
+  max_cost_usd: number | null;
+  requires_approval: boolean;
+  interval_seconds: number | null;
+  next_run_at: string;
+  last_run_at: string | null;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AgentResumeRequest = {
+  approval_id: string;
+  action: "allow" | "deny";
+  reason?: string;
+};
+
+export type AgentCancelRequest = {
+  reason?: string;
+};
+
+export type AgentReplayRequest = {
+  reason?: string;
+};
