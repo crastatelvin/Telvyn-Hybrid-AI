@@ -139,9 +139,9 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 
 - [x] Legacy history export to NDJSON — `apps/api/scripts/legacy_migrate.py` exports `data/chat_history.json` to `archive/legacy/chat_history_export.ndjson`
 - [x] Legacy trained facts imported as provenance-tagged documents — same script imports `knowledge/trained_fact_*.md` as documents with `legacy:trained_fact` metadata and hash embeddings; verified against local Postgres (14 facts imported)
-- [ ] Parallel run and cutover plan — not yet written
-- [ ] Rollback rehearsal — not yet executed (script not yet written)
-- [ ] User onboarding and documentation — not yet written
+- [x] Parallel run and cutover plan — `docs/platform/PARALLEL_CUTOVER_PLAN.md` covers shadow, cutover, and rollback stages with data migration guidance
+- [x] Rollback rehearsal — `infra/scripts/rollback_rehearsal.sh` created and run against local Postgres: backup → restore (22 tables) → migration cycle → schema integrity verified; passes
+- [~] User onboarding and documentation — onboarding content drafted in this file and `README.md`; not yet polished external-facing guide
 - [x] Legacy Streamlit app archived read-only — `app.py`, `src/`, `knowledge/`, `memory/`, `Dockerfile`, `requirements.txt`, `Makefile`, `MEMORY.md` copied to `archive/legacy/` with read-only permissions
 
 ---
@@ -175,6 +175,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Vercel web E2E | passed: `telvyn-web` deployed to `https://telvyn-web.vercel.app` (Next.js standalone, `API_INTERNAL_URL=https://telvyn-api.fly.dev`). `/login` 200, `/` 200, and `/api/v1/ready` via the Vercel→Fly proxy 200 (database ok, redis ok, 27 providers). `apps/web/.gitignore` added for `.env.local`/`.vercel` state. Audit on 2026-12-19: Root Directory corrected to `apps/web` (Git builds previously failed with `NEXT_NO_VERSION`), preview redeployed Ready, and `API_INTERNAL_URL` added to the Preview environment. Multipart uploads through the proxy verified at 20 MiB (forwarded to the API) and 26 MiB (API `413 file_too_large` at the 25 MB limit). Preview URLs are protected by Vercel Authentication. Production was then switched to the Git-built deployment for `ac1df14` (via `POST /v13/deployments` with `target: production` and the preview `deploymentId`) because `vercel --prod` from `apps/web` fails once Root Directory is `apps/web`. `apps/web/app/icon.svg` added to stop the `/favicon.ico` 404; `/icon.svg` returns 200 and the browser console is clean on reload |
 | Browser E2E (in-app browser) | passed: login through the Vercel proxy landed on `/chat`, `/documents` loaded workspace "General" with the two uploaded documents, session cookie is HttpOnly+Secure and CSRF is Secure; no page errors besides the favicon 404 (now fixed). The first `/documents` paint briefly showed "No workspace" until the workspaces request completed, and a request after several idle minutes took ~40 s and returned 503 before the next request returned 200 — both are Fly trial cold-start effects |
 | Legacy migration | `apps/api/scripts/legacy_migrate.py` created and verified against local Postgres: imports 14 trained facts as provenance-tagged documents with hash embeddings; exports chat_history.json to NDJSON; archives legacy files read-only under `archive/legacy/` |
+| Rollback rehearsal | `infra/scripts/rollback_rehearsal.sh` run against local Postgres: backup → restore (22 tables) → migration cycle → schema integrity verified; passes |
 | Playwright E2E | `@playwright/test` installed, `tests/e2e/runs.spec.ts` covers login → /chat → /documents → /runs; browsers downloaded to `~/.cache/ms-playwright`; live run pending against deployed stack |
 
 Update this table after each verification run.
