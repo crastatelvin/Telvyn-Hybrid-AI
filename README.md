@@ -258,13 +258,9 @@ The detailed design and acceptance criteria are in
 
 ## Legacy Streamlit app
 
-The original Streamlit demo has been archived read-only under
-[`archive/legacy/`](archive/legacy/). It used a shared JSON history file, a
-single admin password, and a server-side Groq key — not a multi-tenant security
-model. Do not run it as a multi-user service. If it is still deployed, rotate
-its provider key, clear its shared history file, and shut it down after
-cutover. `docs/platform/PARALLEL_CUTOVER_PLAN.md` covers the cutover and
-rollback.
+The original Streamlit demo is archived read-only under
+[`archive/legacy/`](archive/legacy/). It is not the production service; see
+[`SECURITY.md`](SECURITY.md) before running it anywhere.
 
 ## License
 
