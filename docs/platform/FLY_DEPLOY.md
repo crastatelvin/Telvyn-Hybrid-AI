@@ -7,9 +7,9 @@ a small always-on deployment.
 
 ## Topology
 
-| Piece | Fly resource | Notes |
+| Piece | Host / resource | Notes |
 |---|---|---|
-| Web | app `telvyn-web` (`apps/web/fly.toml`) | Next.js standalone on port 3000. `/api/*` is rewritten server-side to `http://telvyn-api.internal:8000` over Fly private networking, so cookies stay same-site. |
+| Web | Vercel project `telvyn-web` (`apps/web`); optional Fly app `apps/web/fly.toml` | Production runs on Vercel at `https://telvyn-web.vercel.app`. `/api/*` is rewritten server-side to `https://telvyn-api.fly.dev`, so browsers stay same-origin and cookies remain first-party. A Fly web app was not created because the trial org is at its three-machine limit. |
 | API + worker + clamd | app `telvyn-api` (`apps/api/fly.toml`) | One 2 GB VM (shared-cpu-1x) running uvicorn (port 8000), the Arq worker, and embedded clamd (127.0.0.1:3310) under `docker/supervise.sh`. A worker crash restarts only the worker; an API/clamd exit restarts the machine. The release command runs `/app/release.sh` (alembic as owner, then provision the runtime role). |
 | Database | External Neon Postgres (project `solitary-salad-30259986`, branch `br-shiny-cloud-bimmcnf1`, DB `telvyn`) | Direct compute endpoint. `MIGRATION_DATABASE_URL` is the owner URL; `DATABASE_URL` is a generated `telvyn_app` URL. Set `NEON_OWNER_URL` for `fly-deploy.sh`. pgvector is installed. |
 | Cache/queue | External Upstash Redis (`REDIS_URL`, `rediss://`) | Rate limiting and the Arq queue. |
@@ -152,6 +152,7 @@ Equivalent manual steps (external Neon/Upstash/Neon S3):
 
 ```bash
 fly apps create telvyn-api --region sin
+# Optional: only if you deploy the web on Fly instead of Vercel.
 fly apps create telvyn-web --region sin
 fly secrets set -a telvyn-api \
   DATABASE_URL='postgresql+asyncpg://telvyn_app:...@ep-.../telvyn?ssl=require' \
@@ -165,6 +166,7 @@ fly secrets set -a telvyn-api \
   S3_SECRET_KEY='nsk_live_...'
 python3 infra/scripts/fly_secrets.py --app telvyn-api
 (cd apps/api && fly deploy -a telvyn-api --remote-only --ha=false)
+# Optional Fly web deployment (production currently uses Vercel).
 (cd apps/web && fly deploy -a telvyn-web --remote-only --ha=false)
 ```
 
@@ -178,7 +180,8 @@ deploy. This keeps the API at one machine and leaves the other apps untouched.
 ```bash
 curl https://telvyn-api.fly.dev/api/v1/health
 curl https://telvyn-api.fly.dev/api/v1/ready
-curl -I https://telvyn-web.fly.dev/login
+curl -sS -o /dev/null -w '%{http_code}\n' https://telvyn-web.vercel.app/login
+curl -sS https://telvyn-web.vercel.app/api/v1/ready
 fly status -a telvyn-api
 fly logs -a telvyn-api
 ```
@@ -191,12 +194,11 @@ workspace's EICAR upload returned `422 malware_detected`
 `/api/v1/ready` return 200 (database ok, redis ok, 27 providers). Login was
 also fixed to use the system scope under RLS (previously `401 no_org` on Neon).
 
-The web app is not deployed in this workspace yet: the org is at the
-three-machine free-trial limit (API + the two other live apps), so
-`telvyn-web` cannot get a machine until a payment method is attached or the
-limit is raised. Do not point users at the web URL until then. Once it is
-deployed, open `https://telvyn-web.fly.dev`, register the first account
-(owner of a new org), and add provider keys under **Settings → Providers**. There is no
+The web app is deployed on Vercel at `https://telvyn-web.vercel.app` (see
+"Deploying the web app on Vercel" below); no Fly web app was created, so the
+org stays within the three-machine trial limit. Open the Vercel URL, register
+the first account (owner of a new org), and add provider keys under
+**Settings → Providers**. There is no
 local Ollama on Fly by default: chat/embeddings fall back to BYOK keys or the
 labelled lexical-hash embedding fallback (`TELVYN_EMBEDDING_FALLBACK=hash`).
 BYOK embeddings/rerankers (OpenAI, Azure, Gemini, Cohere, Voyage, Jina,
@@ -237,7 +239,7 @@ Set on `telvyn-api` by `fly_secrets.py` (plus fly-managed ones):
 | `MIGRATION_DATABASE_URL` | Neon owner URL; read only by the release command |
 | `REDIS_URL` | external Upstash `rediss://` URL |
 | `S3_BUCKET=telvyn`, `S3_ENDPOINT=<Neon object endpoint>`, `S3_REGION=ap-southeast-1`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` | Neon Object Storage credential; script |
-| `TELVYN_ENV=production`, `TELVYN_COOKIE_SECURE=true`, `TELVYN_AUTO_CREATE_TABLES=false`, `TELVYN_WEB_ORIGIN=https://telvyn-web.fly.dev` | script / `fly.toml` `[env]` |
+| `TELVYN_ENV=production`, `TELVYN_COOKIE_SECURE=true`, `TELVYN_AUTO_CREATE_TABLES=false`, `TELVYN_WEB_ORIGIN=https://telvyn-web.vercel.app,https://telvyn-web.fly.dev` | script / `fly.toml` `[env]`; both origins are allowed so either web deployment works |
 
 Never commit `.env` or print secret values. Rotate `TELVYN_MASTER_KEY` only
 with a re-encryption migration (see `SECURITY.md`). `MIGRATION_DATABASE_URL`
@@ -297,17 +299,30 @@ Steps:
    The `next.config.mjs` rewrite sends `/api/*` server-side to that URL, so
    browsers stay same-origin on the Vercel domain and cookies remain
    first-party (`SameSite=Lax` works). No CORS change is needed.
-3. Deploy on the `feat/production-platform` branch. Open the Vercel URL and
-   verify `/login` returns 200 and document uploads work end to end.
+3. Deploy from `apps/web` with `vercel --prod` (what this workspace did), or
+   merge `feat/production-platform` into `master` and let the Git integration
+   build. The project's production branch is `master`; the current live
+   deployment came from the CLI. Open the Vercel URL and verify `/login`
+   returns 200 and document uploads work end to end.
 
 Caveats:
 
-- Uploads pass through Vercel's proxy. Files larger than a few megabytes may
-  hit proxy limits; test a multi-megabyte Markdown/PDF upload after deploying.
-- If you ever call the API directly from the browser (bypassing the proxy), add
-  the Vercel deployment URL to `TELVYN_WEB_ORIGIN` on `telvyn-api` and switch
-  the API cookies to `SameSite=None; Secure` — note third-party cookies are
-  blocked by Safari/Chrome, so the same-origin proxy is the safer choice.
+- The Vercel project's **Root Directory** must be `apps/web`. With the repo
+  root, Git-triggered builds fail with `NEXT_NO_VERSION`. The CLI deployment
+  worked before this was fixed because it uploaded `apps/web` directly; the
+  project setting is now corrected and a redeployed preview built cleanly.
+- Preview deployments are protected by Vercel Authentication by default, so
+  unauthenticated requests get a 302 to the Vercel login. Use a
+  protection-bypass token for automated preview checks; production is public.
+- Uploads pass through Vercel's proxy. Verified with a 20 MiB multipart upload
+  (forwarded to the API, which rejected only the unsupported file type) and a
+  26 MiB upload (the API's `413 file_too_large` for the 25 MB limit). No
+  separate Vercel body limit was hit in that range.
+- If you ever call the API directly from the browser (bypassing the proxy),
+  add that origin to `TELVYN_WEB_ORIGIN` on `telvyn-api` (the Vercel URL is
+  already in the default list) and switch the API cookies to
+  `SameSite=None; Secure` — note third-party cookies are blocked by
+  Safari/Chrome, so the same-origin proxy is the safer choice.
 - The Fly web build reads `API_INTERNAL_URL` at build time; the web Dockerfile
   accepts `--build-arg API_INTERNAL_URL=...` (defaults to localhost), so a
   later Fly web deploy would pass `--build-arg API_INTERNAL_URL=http://telvyn-api.internal:8000`.

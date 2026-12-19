@@ -56,7 +56,10 @@ def main() -> int:
         "TELVYN_ENV": "production",
         "TELVYN_COOKIE_SECURE": "true",
         "TELVYN_AUTO_CREATE_TABLES": "false",
-        "TELVYN_WEB_ORIGIN": "https://telvyn-web.fly.dev",
+        "TELVYN_WEB_ORIGIN": os.environ.get(
+            "TELVYN_WEB_ORIGIN",
+            "https://telvyn-web.vercel.app,https://telvyn-web.fly.dev",
+        ),
         "TELVYN_STORAGE_BACKEND": "s3",
         "S3_BUCKET": args.s3_bucket,
         # External S3-compatible endpoints (for example Neon Object Storage)

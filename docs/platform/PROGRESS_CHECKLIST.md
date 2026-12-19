@@ -1,7 +1,7 @@
 # Telvyn Production Platform — Progress Checklist
 
 Status legend: `[x]` done and verified, `[~]` implemented but needs external verification, `[ ]` not started.
-Last updated: 2026-12-18 (Phase 3 + Phase 4 committed)
+Last updated: 2026-12-19 (deployment audit; Vercel Git build fixed)
 
 This checklist is the delivery contract. An item is only `[x]` when the code exists, runs, and has a test or a manual verification recorded in this repository.
 
@@ -169,7 +169,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | PostgreSQL migration round-trip | passed locally on a fresh database (upgrade → downgrade base → upgrade; 22 tables) and in CI; `telvyn_prov` was repaired with the fixed transaction (22 tables, revision `c1e7a4f9b2d6`), and the full suite with RLS enabled passes 148/0 |
 | Dependency and vulnerability scans | CI runs pip-audit (runtime dependencies only), `npm audit --omit=dev`, and Trivy fs. pypdf 6.21.4, cryptography 50.0.2, and a postcss 8.5.35 override clear the previously failing runtime advisories; local API suite, web lint/typecheck/build, and `npm audit` are green |
 | Live third-party providers | not run (requires user BYOK keys) |
-| Vercel web E2E | passed: `telvyn-web` deployed to `https://telvyn-web.vercel.app` (Next.js standalone, `API_INTERNAL_URL=https://telvyn-api.fly.dev`). `/login` 200, `/` 200, and `/api/v1/ready` via the Vercel→Fly proxy 200 (database ok, redis ok, 27 providers). `apps/web/.gitignore` added for `.env.local`/`.vercel` state |
+| Vercel web E2E | passed: `telvyn-web` deployed to `https://telvyn-web.vercel.app` (Next.js standalone, `API_INTERNAL_URL=https://telvyn-api.fly.dev`). `/login` 200, `/` 200, and `/api/v1/ready` via the Vercel→Fly proxy 200 (database ok, redis ok, 27 providers). `apps/web/.gitignore` added for `.env.local`/`.vercel` state. Audit on 2026-12-19: Root Directory corrected to `apps/web` (Git builds previously failed with `NEXT_NO_VERSION`), preview redeployed Ready, and `API_INTERNAL_URL` added to the Preview environment. Multipart uploads through the proxy verified at 20 MiB (forwarded to the API) and 26 MiB (API `413 file_too_large` at the 25 MB limit). Preview URLs are protected by Vercel Authentication |
 | Browser E2E (Playwright) | not run |
 
 Update this table after each verification run.
@@ -184,7 +184,10 @@ Update this table after each verification run.
 - Fly trial machines stop after 5 minutes without a credit card (`fly.io/trial`); attach a payment method to keep the API always-on.
 - Neon S3 credential rotated: the new secret is in Fly's `S3_SECRET_KEY` (access key remains the credential `token_id`, `nak_live_...`; the rotate response's `api_token` field is not the S3 access key). The API machine restarted and the clean/EICAR E2E passed with the rotated secret.
 - Exposed Fly API token revoked (`fly tokens revoke supplied`); temporary secret files (`fly_token`, `neon_owner_url`, `redis_url`, `neon_s3_creds.env`, `neon_runtime_url`) shredded, with a scan for other copies. No saved Fly login remains, so future Fly operations need re-auth or a new token.
-- Vercel signed in as `crastatelvin`; project `crastatelvins-projects/telvyn-web` linked, `API_INTERNAL_URL=https://telvyn-api.fly.dev` set as a production secret, branch `feat/production-platform` deployed.
+- Vercel signed in as `crastatelvin`; project `crastatelvins-projects/telvyn-web` linked, `API_INTERNAL_URL=https://telvyn-api.fly.dev` set for Production and Preview, branch `feat/production-platform` deployed. The project's production branch remains `master`, so Git-triggered production builds start only after a merge; the live deployment is from the CLI.
+- `master` is 58 commits behind `feat/production-platform`. Merge before relying on the default branch or on Vercel's Git production build.
+- `TELVYN_WEB_ORIGIN` now allows both `https://telvyn-web.vercel.app` and `https://telvyn-web.fly.dev` in `fly.toml` and `fly_secrets.py`. The live API still has the old Fly-only value until the next secrets update; the same-origin Vercel proxy does not exercise CORS, so the site works either way.
+- Audit on 2026-12-19 found no secrets in the repository (only `nak_live_...`-style placeholders in docs), the Neon project has only `telvyn_owner` and `telvyn_app` roles with the database owned by `telvyn_owner`, and the API still answers `/health` and `/ready` 200. Fly machine state could not be queried because no Fly token/login remains.
 - Branch `feat/production-platform` is pushed.
 
 ## Immediate user actions for the legacy deployment
