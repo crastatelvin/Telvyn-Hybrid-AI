@@ -17,9 +17,9 @@ const instrumentSerif = Instrument_Serif({
 });
 
 export const metadata: Metadata = {
-  title: "Telvyn — Technical intelligence workspace",
+  title: "Telvyn — Self-hosted AI workspace with BYOK models, RAG, Graph RAG, and agents",
   description:
-    "Multi-tenant AI workspace with BYOK providers, encrypted credentials, durable conversations, and audited usage.",
+    "Multi-tenant AI workspace you host yourself: 27 BYOK providers or local models, hybrid document retrieval with citations, a knowledge graph, and a guarded agent runtime with budgets, approvals, replay, and schedules.",
 };
 
 export const viewport: Viewport = {

@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   Bot,
   Building2,
+  CheckCircle2,
   Database,
   FileSearch,
   FileText,
@@ -20,6 +21,8 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Terminal,
+  Workflow,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -36,10 +39,16 @@ const PROVIDERS = [
 ];
 
 const STATS = [
-  { to: 27, suffix: "", label: "provider integrations, one vault" },
-  { to: 7, suffix: "", label: "BYOK embedding ecosystems" },
-  { to: 100, suffix: "%", label: "of API keys stay yours" },
-  { to: 0, suffix: "", label: "trackers, ads, or shared keys" },
+  { to: 27, suffix: "", label: "provider adapters behind one encrypted vault" },
+  { to: 19, suffix: "", label: "tables under PostgreSQL row-level security" },
+  { to: 7, suffix: "", label: "BYOK embedding ecosystems, plus local" },
+  { to: 0, suffix: "", label: "trackers, ads, or shared API keys" },
+];
+
+const STACK = [
+  "Next.js 15", "React 19", "FastAPI", "Python 3.14", "PostgreSQL 16 + pgvector",
+  "Redis 7", "Neo4j 5", "SeaweedFS S3", "SearXNG", "ClamAV", "Arq", "LangGraph",
+  "Docker Compose", "Fly.io", "Vercel",
 ];
 
 function AmbientBackground() {
@@ -75,7 +84,8 @@ function LandingNav() {
           <a href="#platform" className="transition hover:text-white">Platform</a>
           <a href="#providers" className="transition hover:text-white">Providers</a>
           <a href="#security" className="transition hover:text-white">Security</a>
-          <a href="#roadmap" className="transition hover:text-white">Roadmap</a>
+          <a href="#selfhost" className="transition hover:text-white">Self-host</a>
+          <a href="#status" className="transition hover:text-white">Status</a>
         </nav>
         <div className="ml-auto flex items-center gap-2 md:ml-0">
           <Link href="/login" className="btn px-3.5 py-1.5 text-sm">Sign in</Link>
@@ -106,14 +116,14 @@ function HeroMock() {
             <span className="h-2.5 w-2.5 rounded-full bg-brand-400/70" />
           </div>
           <span className="mx-auto rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1 font-mono text-[11px] text-zinc-500">
-            app.telvyn.chat
+            telvyn · general workspace
           </span>
           <span className="chip hidden sm:inline-flex"><PulseDot /> streaming</span>
         </div>
         <div className="grid sm:grid-cols-[180px_1fr]">
           <div className="hidden border-r border-white/[0.07] p-3 sm:block">
-            <div className="mb-3 rounded-lg bg-white/[0.06] px-2.5 py-2 text-xs font-medium text-white">Deploy checklist</div>
-            {["Provider keys", "RAG runbook", "Architecture Q&A"].map((title) => (
+            <div className="mb-3 rounded-lg bg-white/[0.06] px-2.5 py-2 text-xs font-medium text-white">Conversations</div>
+            {["Deploy checklist", "RAG runbook", "Architecture Q&A"].map((title) => (
               <div key={title} className="rounded-lg px-2.5 py-2 text-xs text-zinc-500 transition hover:bg-white/[0.04] hover:text-zinc-300">
                 {title}
               </div>
@@ -121,19 +131,24 @@ function HeroMock() {
           </div>
           <div className="space-y-4 p-5">
             <div className="ml-auto w-fit max-w-[80%] rounded-2xl rounded-br-md bg-white/[0.07] px-4 py-2.5 text-sm text-zinc-100">
-              How do I rotate provider keys safely?
+              Which services back the agent runtime, and what can a run spend?
             </div>
             <div className="w-fit max-w-[88%] rounded-2xl rounded-bl-md border border-white/[0.08] bg-white/[0.03] px-4 py-3 text-sm leading-6 text-zinc-300">
-              Validate the new key first, save it, then delete the old one — validation happens
-              before anything is stored, so a bad key never replaces a working one.
+              Runs execute on the Arq worker through a LangGraph loop with a Postgres
+              checkpointer. Each run carries budgets for steps, tokens, cost, and wall
+              clock, and high-risk tool calls pause for approval.
               <span className="animate-caret ml-1 inline-block h-4 w-[7px] translate-y-0.5 bg-brand-400" />
             </div>
             <div className="flex w-fit max-w-[88%] items-start gap-2.5 rounded-xl border border-brand-400/25 bg-brand-400/[0.06] px-3.5 py-2.5">
               <FileText size={15} className="mt-0.5 shrink-0 text-brand-300" />
               <p className="text-xs leading-5 text-zinc-300">
-                <span className="font-medium text-white">keys-runbook.md</span>
-                <span className="text-zinc-500"> — Rotation → Validate before save</span>
+                <span className="font-medium text-white">architecture.md</span>
+                <span className="text-zinc-500"> — Agent runtime → worker, budgets, approvals</span>
               </p>
+            </div>
+            <div className="flex w-fit max-w-[88%] items-center gap-2 rounded-xl border border-amber-400/25 bg-amber-400/[0.06] px-3.5 py-2 text-xs text-amber-200">
+              <ShieldAlert size={13} className="shrink-0" />
+              Approval required · <span className="font-mono">file_write</span> · <span className="text-amber-300/80">deny / allow</span>
             </div>
           </div>
         </div>
@@ -169,6 +184,30 @@ function HeroMock() {
   );
 }
 
+const PILLARS = [
+  {
+    icon: MessagesSquare,
+    title: "Chat grounded in your documents",
+    description:
+      "Streaming SSE answers from any connected model, with hybrid retrieval: pgvector similarity plus Postgres full-text search, fused with reciprocal rank fusion and reranked. Every claim comes back with a citation card.",
+    points: ["27 provider adapters", "SSE streaming + cancel", "Cited answers"],
+  },
+  {
+    icon: Network,
+    title: "A knowledge graph, not just chunks",
+    description:
+      "Entities are extracted from your corpus into Neo4j Community, linked, and expanded one to two hops. Graph context joins the chat prompt as clearly framed untrusted data, and the explorer lets you inspect what was stored.",
+    points: ["Entity linking", "Multi-hop expansion", "Graph explorer"],
+  },
+  {
+    icon: Bot,
+    title: "Agents with budgets and approvals",
+    description:
+      "An autonomous agent runtime on LangGraph with a Postgres checkpointer: per-run budgets for steps, tokens, cost, and wall clock, human approval gates for high-risk tools, replay, cron schedules, and a run inspector for every step and tool call.",
+    points: ["Durable checkpoints", "Approval gates", "Replay + schedules"],
+  },
+];
+
 const PLATFORM_STEPS = [
   {
     number: "01",
@@ -186,23 +225,10 @@ const PLATFORM_STEPS = [
   },
   {
     number: "02",
-    icon: MessagesSquare,
-    title: "Chat that streams and remembers",
-    description:
-      "Server-sent streaming with cancellation, durable history, and honest usage: provider-reported tokens when available, labelled estimates otherwise. Failed turns are discarded, never half-saved.",
-    visual: (
-      <div className="space-y-2 text-xs">
-        <p className="text-zinc-400">“Compare BGE vs voyage-3 for reranking…”</p>
-        <p className="chip font-mono text-[11px]"><Gauge size={12} className="text-brand-300" /> 1,240 in · 318 out · reported</p>
-      </div>
-    ),
-  },
-  {
-    number: "03",
     icon: FileSearch,
     title: "Ground answers in your docs",
     description:
-      "Upload PDFs, DOCX, HTML, or code. Content is scanned for secrets, chunked by structure, embedded locally, and retrieved with hybrid vector + full-text search. Every claim carries a citation card.",
+      "Upload PDFs, DOCX, HTML, or code. Content is scanned for secrets and malware, chunked by structure, embedded locally or with BYOK, and retrieved with hybrid vector + full-text search. Every claim carries a citation card.",
     visual: (
       <div className="flex items-start gap-2.5 rounded-xl border border-brand-400/25 bg-brand-400/[0.06] px-3.5 py-2.5 text-xs text-zinc-300">
         <FileText size={15} className="mt-0.5 shrink-0 text-brand-300" />
@@ -211,16 +237,34 @@ const PLATFORM_STEPS = [
     ),
   },
   {
+    number: "03",
+    icon: Bot,
+    title: "Delegate to guarded agents",
+    description:
+      "Launch a run with a goal. The agent calls permissioned tools inside a budget, pauses for approval on writes and spend, and persists every step to the checkpoint store so you can inspect, replay, or schedule it.",
+    visual: (
+      <p className="font-mono text-[11px] leading-5 text-zinc-500">
+        <span className="text-brand-300">run.started</span> · researcher · 5 steps max
+        <br />
+        <span className="text-accent-300">tool.invoked</span> · knowledge_search · 1,204 tok
+        <br />
+        <span className="text-amber-300">approval.required</span> · file_write
+      </p>
+    ),
+  },
+  {
     number: "04",
     icon: ShieldCheck,
     title: "Control, audit, repeat",
     description:
-      "Organizations, workspaces, and roles bound every query. Authentication, provider, and document actions land in an audit log — with request IDs and secret redaction end to end.",
+      "Organizations, workspaces, and roles bound every query, with PostgreSQL row-level security underneath. Auth, provider, document, agent, and schedule actions land in an audit log with request IDs and end-to-end secret redaction.",
     visual: (
       <p className="font-mono text-[11px] leading-5 text-zinc-500">
         <span className="text-brand-300">provider.create</span> · org acme · key ****cret
         <br />
         <span className="text-accent-300">document.indexed</span> · 42 chunks · 0 redactions
+        <br />
+        <span className="text-brand-300">agent.replay</span> · run 9f2c → 41aa
       </p>
     ),
   },
@@ -234,18 +278,23 @@ const SECURITY_CARDS = [
   },
   {
     icon: Building2,
-    title: "Tenant isolation",
-    text: "Every row carries org_id; queries are scoped before authorization, with cross-tenant denial tests.",
+    title: "RLS tenant isolation",
+    text: "Every row carries org_id, and PostgreSQL row-level security enforces it under a non-superuser runtime role.",
   },
   {
     icon: ScrollText,
     title: "Audit trail",
-    text: "Auth, workspace, provider, and document events — recorded with actors and request IDs, never secrets.",
+    text: "Auth, workspace, provider, document, agent, and schedule events recorded with actors and request IDs, never secrets.",
   },
   {
     icon: ShieldAlert,
     title: "SSRF guard",
-    text: "Provider and ingestion URLs are validated against private/metadata destinations, redirect by redirect.",
+    text: "Provider and ingestion URLs are validated against private/metadata destinations, redirect by redirect, with DNS pinning.",
+  },
+  {
+    icon: FileSearch,
+    title: "Malware scanning",
+    text: "Uploads pass through ClamAV INSTREAM before storage. In production the scanner is fail-closed, never fail-open.",
   },
   {
     icon: Gauge,
@@ -253,11 +302,69 @@ const SECURITY_CARDS = [
     text: "Provider-reported token usage wherever the API offers it; estimates are always labelled estimated.",
   },
   {
+    icon: Terminal,
+    title: "Sandboxed tools",
+    text: "execute_code runs in a subprocess with rlimits, a blocked socket API, and process-group kill. No shell interpolation.",
+  },
+  {
     icon: Server,
     title: "Self-hosted by default",
-    text: "Docker Compose with Postgres, Redis, SeaweedFS, and SearXNG — or one command to Fly.io. Zero paid services required.",
+    text: "Docker Compose with Postgres, Redis, SeaweedFS, SearXNG, Neo4j, and ClamAV — or Fly.io for the API and Vercel for the web.",
+  },
+  {
+    icon: Workflow,
+    title: "Prompt-injection framing",
+    text: "Retrieved passages, graph context, and tool output are wrapped as untrusted content with an explicit policy in the prompt.",
   },
 ];
+
+const SHIPPED = [
+  "Multi-tenant auth, roles, and PostgreSQL RLS",
+  "BYOK chat across 27 providers, streaming + usage",
+  "Hybrid RAG with reranking and citation cards",
+  "Graph RAG with Neo4j and a graph explorer",
+  "Guarded agent runtime: budgets, approvals, replay, schedules, inspector",
+  "ClamAV upload scanning, SSRF guard, audit log, metrics",
+  "Docker Compose, Fly.io, and Vercel deployment",
+];
+
+const NEXT = [
+  "MFA and SSO for high-privilege roles",
+  "gVisor/Firecracker isolation for execute_code",
+  "External OWASP ASVS audit",
+  "Always-on capacity beyond free tiers",
+];
+
+function QuickstartTerminal() {
+  const lines = [
+    { prompt: true, text: "git clone https://github.com/crastatelvin/Telvyn-Hybrid-AI.git" },
+    { prompt: true, text: "cd Telvyn-Hybrid-AI" },
+    { prompt: true, text: "cp .env.example .env" },
+    { prompt: true, text: "python3 infra/scripts/generate_secrets.py" },
+    { prompt: true, text: "make up" },
+    { prompt: false, text: "✔ api, worker, web, postgres, redis, seaweedfs, searxng, neo4j" },
+    { prompt: false, text: "→ open http://localhost and create the first owner account" },
+  ];
+  return (
+    <div className="surface overflow-hidden shadow-card">
+      <div className="flex items-center gap-2 border-b border-white/[0.07] px-4 py-3">
+        <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
+        <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
+        <span className="h-2.5 w-2.5 rounded-full bg-brand-400/70" />
+        <span className="ml-2 font-mono text-[11px] text-zinc-500">quickstart.sh</span>
+        <span className="chip ml-auto hidden font-mono text-[10px] sm:inline-flex">no paid services required</span>
+      </div>
+      <pre className="overflow-x-auto p-5 font-mono text-[12.5px] leading-6 text-zinc-300">
+        {lines.map((line, index) => (
+          <div key={index} className={line.prompt ? "" : "text-zinc-500"}>
+            {line.prompt && <span className="mr-2 select-none text-brand-400">$</span>}
+            {line.text}
+          </div>
+        ))}
+      </pre>
+    </div>
+  );
+}
 
 export default function HomePage() {
   const router = useRouter();
@@ -305,9 +412,9 @@ export default function HomePage() {
             className="mb-7 inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] py-1.5 pl-2 pr-3.5 text-xs font-medium text-zinc-300 backdrop-blur"
           >
             <span className="flex items-center gap-1 rounded-full bg-brand-400/15 px-2 py-0.5 text-brand-300">
-              <Sparkles size={12} /> New
+              <Sparkles size={12} /> Open source
             </span>
-            Self-hosted AI workspace · BYOK · Open source
+            Self-hosted AI workspace · BYOK · MIT
             <PulseDot />
           </motion.div>
 
@@ -317,9 +424,9 @@ export default function HomePage() {
             transition={{ duration: 0.8, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
             className="mx-auto max-w-4xl text-[2.75rem] font-semibold leading-[1.04] tracking-tight text-white sm:text-6xl lg:text-7xl"
           >
-            Your models. Your keys.
+            Chat, search, graph, and agents.
             <br />
-            <span className="text-gradient font-serif font-normal italic tracking-normal">Your workspace.</span>
+            <span className="text-gradient font-serif font-normal italic tracking-normal">On your models. In your stack.</span>
           </motion.h1>
 
           <motion.p
@@ -328,9 +435,9 @@ export default function HomePage() {
             transition={{ duration: 0.7, delay: 0.2, ease: [0.22, 1, 0.36, 1] }}
             className="mx-auto mt-6 max-w-2xl text-base leading-7 text-zinc-400 sm:text-lg sm:leading-8"
           >
-            A multi-tenant AI workspace where every provider key belongs to you — encrypted,
-            audited, and never shared. Stream answers from 27 providers, ground them in your own
-            documents, and self-host the whole stack for free.
+            Telvyn is a multi-tenant AI workspace you host yourself: bring your own keys for
+            27 providers or run local models, ground answers in your documents with citations,
+            explore a knowledge graph, and let autonomous agents work inside budgets and approvals.
           </motion.p>
 
           <motion.div
@@ -343,8 +450,8 @@ export default function HomePage() {
               Start building free
               <ArrowRight size={17} className="transition-transform duration-300 group-hover:translate-x-1" />
             </Link>
-            <a href="#platform" className="btn w-full px-6 py-3 text-[15px] sm:w-auto">
-              Explore the platform
+            <a href="#selfhost" className="btn w-full px-6 py-3 text-[15px] sm:w-auto">
+              Self-host in minutes
             </a>
           </motion.div>
 
@@ -354,7 +461,7 @@ export default function HomePage() {
             transition={{ duration: 0.8, delay: 0.45 }}
             className="mt-7 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[13px] text-zinc-500"
           >
-            {["No shared API key", "No telemetry", "Compose up in minutes"].map((item) => (
+            {["No shared API key", "No telemetry", "Free stack via Docker Compose"].map((item) => (
               <li key={item} className="flex items-center gap-1.5">
                 <ShieldCheck size={14} className="text-brand-400" /> {item}
               </li>
@@ -399,6 +506,39 @@ export default function HomePage() {
           </Stagger>
         </section>
 
+        {/* ---------- Pillars ---------- */}
+        <section className="mx-auto max-w-6xl px-4 pb-24 sm:px-6">
+          <FadeUp className="mb-12 max-w-2xl">
+            <p className="mb-3 text-xs font-semibold uppercase tracking-[0.24em] text-brand-300">What Telvyn is</p>
+            <h2 className="text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+              One workspace for <span className="text-gradient font-serif font-normal italic">three kinds</span> of intelligence.
+            </h2>
+          </FadeUp>
+          <Stagger className="grid gap-4 lg:grid-cols-3">
+            {PILLARS.map((pillar) => {
+              const Icon = pillar.icon;
+              return (
+                <StaggerItem key={pillar.title}>
+                  <GlowCard className="h-full p-6">
+                    <div className="mb-4 inline-flex rounded-xl border border-white/10 bg-white/[0.05] p-2.5 text-brand-300">
+                      <Icon size={20} />
+                    </div>
+                    <h3 className="text-lg font-semibold text-white">{pillar.title}</h3>
+                    <p className="mt-2 text-sm leading-6 text-zinc-400">{pillar.description}</p>
+                    <ul className="mt-4 space-y-1.5">
+                      {pillar.points.map((point) => (
+                        <li key={point} className="flex items-center gap-2 text-xs text-zinc-500">
+                          <CheckCircle2 size={13} className="text-brand-400" /> {point}
+                        </li>
+                      ))}
+                    </ul>
+                  </GlowCard>
+                </StaggerItem>
+              );
+            })}
+          </Stagger>
+        </section>
+
         {/* ---------- Numbered platform ---------- */}
         <section id="platform" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-24 sm:px-6">
           <FadeUp className="mb-14 max-w-2xl">
@@ -429,6 +569,35 @@ export default function HomePage() {
           </div>
         </section>
 
+        {/* ---------- Self-host ---------- */}
+        <section id="selfhost" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-24 sm:px-6">
+          <div className="grid items-center gap-10 lg:grid-cols-2">
+            <FadeUp>
+              <p className="mb-3 text-xs font-semibold uppercase tracking-[0.24em] text-brand-300">Self-host</p>
+              <h2 className="text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+                Your infra, <span className="text-gradient font-serif font-normal italic">your rules.</span>
+              </h2>
+              <p className="mt-4 text-sm leading-6 text-zinc-400">
+                The whole stack is one Compose project: Postgres with pgvector, Redis, SeaweedFS,
+                SearXNG, Neo4j, ClamAV, the API, the Arq worker, and the Next.js app behind Caddy.
+                No paid account is required to boot it, and there are no default credentials.
+              </p>
+              <p className="mt-3 text-sm leading-6 text-zinc-400">
+                Prefer managed pieces? The API runs on Fly.io against Neon Postgres, Upstash Redis,
+                and Neon object storage while the web app deploys to Vercel.
+              </p>
+              <div className="mt-6 flex flex-wrap gap-2">
+                {STACK.map((item) => (
+                  <span key={item} className="chip font-mono text-[11px]">{item}</span>
+                ))}
+              </div>
+            </FadeUp>
+            <FadeUp delay={0.1}>
+              <QuickstartTerminal />
+            </FadeUp>
+          </div>
+        </section>
+
         {/* ---------- Security bento ---------- */}
         <section id="security" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-24 sm:px-6">
           <FadeUp className="mb-12 max-w-2xl">
@@ -455,30 +624,41 @@ export default function HomePage() {
           </Stagger>
         </section>
 
-        {/* ---------- Roadmap ---------- */}
-        <section id="roadmap" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-24 sm:px-6">
+        {/* ---------- Status ---------- */}
+        <section id="status" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-24 sm:px-6">
           <Stagger className="grid gap-4 md:grid-cols-2">
             <StaggerItem>
-              <GlowCard className="h-full p-6" glow="rgba(155,140,255,0.16)">
+              <GlowCard className="h-full p-6">
                 <div className="flex items-center justify-between">
-                  <span className="rounded-xl border border-white/10 bg-white/[0.05] p-2.5 text-accent-300"><Bot size={20} /></span>
-                  <span className="chip border-amber-400/30 text-amber-300">In progress</span>
+                  <span className="rounded-xl border border-white/10 bg-white/[0.05] p-2.5 text-brand-300"><CheckCircle2 size={20} /></span>
+                  <span className="chip border-brand-400/30 text-brand-300">Shipped</span>
                 </div>
-                <h3 className="mt-4 font-semibold text-white">Guarded agent runtime</h3>
-                <p className="mt-2 text-sm leading-6 text-zinc-400">
-                  Permissioned tools, human approvals for writes, run budgets, and a replayable run inspector — autonomy with a paper trail.
-                </p>
+                <h3 className="mt-4 font-semibold text-white">Production platform</h3>
+                <ul className="mt-3 space-y-2">
+                  {SHIPPED.map((item) => (
+                    <li key={item} className="flex items-start gap-2 text-sm leading-5 text-zinc-400">
+                      <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-brand-400" /> {item}
+                    </li>
+                  ))}
+                </ul>
               </GlowCard>
             </StaggerItem>
             <StaggerItem>
               <GlowCard className="h-full p-6" glow="rgba(155,140,255,0.16)">
                 <div className="flex items-center justify-between">
-                  <span className="rounded-xl border border-white/10 bg-white/[0.05] p-2.5 text-accent-300"><Network size={20} /></span>
-                  <span className="chip border-amber-400/30 text-amber-300">In progress</span>
+                  <span className="rounded-xl border border-white/10 bg-white/[0.05] p-2.5 text-accent-300"><Workflow size={20} /></span>
+                  <span className="chip border-amber-400/30 text-amber-300">Next</span>
                 </div>
-                <h3 className="mt-4 font-semibold text-white">Graph RAG</h3>
-                <p className="mt-2 text-sm leading-6 text-zinc-400">
-                  Entity extraction into Neo4j Community for multi-hop questions — shipped only when evaluation proves it beats hybrid retrieval.
+                <h3 className="mt-4 font-semibold text-white">Hardening backlog</h3>
+                <ul className="mt-3 space-y-2">
+                  {NEXT.map((item) => (
+                    <li key={item} className="flex items-start gap-2 text-sm leading-5 text-zinc-400">
+                      <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-accent-400" /> {item}
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-4 text-xs leading-5 text-zinc-500">
+                  The delivery checklist tracks every item with local evidence: docs/platform/PROGRESS_CHECKLIST.md
                 </p>
               </GlowCard>
             </StaggerItem>

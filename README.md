@@ -1,54 +1,103 @@
 <div align="center">
 
-<img src="docs/images/telvyn-logo.png" alt="Telvyn logo" width="150"/>
+<img src="docs/images/telvyn-logo.png" alt="Telvyn logo" width="130"/>
 
 # TELVYN
 
 ### A self-hosted, multi-tenant AI workspace with your own keys
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Next.js](https://img.shields.io/badge/Web-Next.js%2015-black)](apps/web)
-[![FastAPI](https://img.shields.io/badge/API-FastAPI-009688)](apps/api)
-[![Postgres](https://img.shields.io/badge/Data-Postgres%20%2B%20pgvector-4169E1)](infra/compose/docker-compose.yml)
+[![Next.js 15](https://img.badges.sh/Next.js-15-000000?logo=nextdotjs&logoColor=white)](https://nextjs.org)
+[![FastAPI](https://img.badges.sh/FastAPI-0.115-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
+[![Python 3.14](https://img.badges.sh/Python-3.14-3776AB?logo=python&logoColor=white)](https://www.python.org)
+[![PostgreSQL 16 + pgvector](https://img.badges.sh/PostgreSQL-16_%2B_pgvector-4169E1?logo=postgresql&logoColor=white)](https://github.com/pgvector/pgvector)
+[![Docker Compose](https://img.badges.sh/Docker_Compose-2496ED?logo=docker&logoColor=white)](infra/compose/docker-compose.yml)
+[![License MIT](https://img.badges.sh/License-MIT-3DA639)](LICENSE)
 
 **No mandatory paid services. No shared API key. No telemetry.**
+
+<a href="docs/screenshots/landing-desktop.png"><img src="docs/screenshots/landing-hero.png" alt="Telvyn landing page" width="820"/></a>
 
 </div>
 
 ---
 
-## What this is
+## What Telvyn is
 
-Telvyn started as a Streamlit demo. This repository now contains its
-production replacement: a Next.js web app, a FastAPI service, and a free
-self-hosted stack (Postgres, Redis, SeaweedFS, SearXNG, optional Ollama and
-Neo4j). The original Streamlit app remains at the repository root as a
-reference and is **not** the production service.
+Telvyn is a multi-tenant AI workspace you host yourself. It brings three kinds
+of intelligence into one place:
 
-**Phases 1–5 are implemented and tested:** multi-tenant auth, BYOK chat, document ingestion with hybrid retrieval and cited answers, autonomous agent runtime with durable checkpoints, Graph RAG, PostgreSQL RLS, and ClamAV malware scanning. The original Streamlit app has been archived read-only under `archive/legacy/` and is **not** the production service.
+- **Chat grounded in your documents** — 27 BYOK provider adapters (or local
+  Ollama / LM Studio / llama.cpp), streaming answers, and hybrid retrieval over
+  your corpus with citation cards.
+- **A knowledge graph** — entities extracted into Neo4j Community, linked,
+  expanded multi-hop, and injected into chat as Graph RAG context, with an
+  explorer to inspect what was stored.
+- **Guarded autonomous agents** — durable runs with a Postgres checkpointer,
+  per-run budgets, human approval gates, replay, cron schedules, and a run
+  inspector for every step and tool call.
 
-**The checklist is explicit about what is real:** [`docs/platform/PROGRESS_CHECKLIST.md`](docs/platform/PROGRESS_CHECKLIST.md).
+Provider keys are encrypted with AES-256-GCM envelope encryption and never
+shared across tenants. PostgreSQL row-level security sits under the
+application's org/workspace authorization as a second layer. The full stack
+boots from one Docker Compose project with no paid account, and the same code
+deploys to Fly.io (API + worker) and Vercel (web) against free-tier Neon,
+Upstash Redis, and Neon object storage.
+
+The delivery checklist is explicit about what is verified:
+[`docs/platform/PROGRESS_CHECKLIST.md`](docs/platform/PROGRESS_CHECKLIST.md).
+
+## Stack
+
+**Web** [![Next.js](https://img.badges.sh/Next.js-15-000000?logo=nextdotjs&logoColor=white)](https://nextjs.org)
+[![React](https://img.badges.sh/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev)
+[![TypeScript](https://img.badges.sh/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
+[![Tailwind CSS](https://img.badges.sh/Tailwind_CSS-3.4-06B6D4?logo=tailwindcss&logoColor=white)](https://tailwindcss.com)
+[![Framer Motion](https://img.badges.sh/Framer_Motion-15-E64A19?logo=framer&logoColor=white)](https://www.framer.com/motion/)
+
+**API** [![FastAPI](https://img.badges.sh/FastAPI-0.115-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
+[![Python](https://img.badges.sh/Python-3.14-3776AB?logo=python&logoColor=white)](https://www.python.org)
+[![Pydantic](https://img.badges.sh/Pydantic-2.10-E92063?logo=pydantic&logoColor=white)](https://docs.pydantic.dev)
+[![SQLAlchemy](https://img.badges.sh/SQLAlchemy-2.0-D71F00?logo=sqlalchemy&logoColor=white)](https://www.sqlalchemy.org)
+[![Alembic](https://img.badges.sh/Alembic-1.14-6BA81E)](https://alembic.sqlalchemy.org)
+[![Arq](https://img.badges.sh/Arq-0.26-FF6B35)](https://github.com/python-arq/arq)
+[![LangGraph](https://img.badges.sh/LangGraph-1.3-1C3C3C?logo=langgraph&logoColor=white)](https://langchain-ai.github.io/langgraph/)
+
+**Data & services** [![PostgreSQL](https://img.badges.sh/PostgreSQL-16_%2B_pgvector-4169E1?logo=postgresql&logoColor=white)](https://github.com/pgvector/pgvector)
+[![Redis](https://img.badges.sh/Redis-7.4-DC382D?logo=redis&logoColor=white)](https://redis.io)
+[![Neo4j](https://img.badges.sh/Neo4j-5.26-4581C3?logo=neo4j&logoColor=white)](https://neo4j.com)
+[![SeaweedFS](https://img.badges.sh/SeaweedFS-4.58-22A7F0)](https://github.com/seaweedfs/seaweedfs)
+[![SearXNG](https://img.badges.sh/SearXNG-metasearch-3050FF?logo=searxng&logoColor=white)](https://docs.searxng.org)
+[![ClamAV](https://img.badges.sh/ClamAV-fail-closed-1B2A4A)](https://www.clamav.net)
+[![Caddy](https://img.badges.sh/Caddy-2.11-1F88C0?logo=caddy&logoColor=white)](https://caddyserver.com)
+
+**Deploy** [![Docker](https://img.badges.sh/Docker_Compose-2496ED?logo=docker&logoColor=white)](infra/compose/docker-compose.yml)
+[![Fly.io](https://img.badges.sh/Fly.io-API_%2B_worker-24175B?logo=flydotio&logoColor=white)](https://fly.io)
+[![Vercel](https://img.badges.sh/Vercel-web-000000?logo=vercel&logoColor=white)](https://vercel.com)
+[![Neon](https://img.badges.sh/Neon-Postgres_%2B_objects-00E599)](https://neon.tech)
+[![Upstash](https://img.badges.sh/Upstash-Redis-00E9A3)](https://upstash.com)
 
 ## What works now
 
 | Area | Implemented |
 |---|---|
 | **Accounts and tenancy** | Local Argon2id auth, opaque sessions stored as hashes, organizations, workspaces, owner/admin/member/viewer roles, organization-scoped authorization with cross-tenant denial tests |
-| **BYOK providers** | 20+ chat providers, all BYOK: OpenAI-compatible vendors (OpenAI, Groq, OpenRouter, Mistral, DeepSeek, xAI, Together, Fireworks, Perplexity, Cerebras, SambaNova, Hyperbolic, Novita, SiliconFlow, Hugging Face, Replicate, custom gateways), native Anthropic / Gemini / Cohere, Azure OpenAI, AWS Bedrock, and no-key local servers (Ollama, LM Studio, llama.cpp) |
+| **BYOK providers** | 27 provider adapters, all BYOK: OpenAI-compatible vendors (OpenAI, Groq, OpenRouter, Mistral, DeepSeek, xAI, Together, Fireworks, Perplexity, Cerebras, SambaNova, Hyperbolic, Novita, SiliconFlow, Hugging Face, Replicate, custom gateways), native Anthropic / Gemini / Cohere, Azure OpenAI, AWS Bedrock, and no-key local servers (Ollama, LM Studio, llama.cpp) |
 | **Credential custody** | Real provider validation before save, AES-256-GCM envelope encryption, tenant/provider binding as associated data, masked hints only, no plaintext in API responses or logs |
 | **Chat** | Server-sent event streaming, cancellation, provider-reported usage, estimated tokens labelled as estimated, failed turns discarded instead of persisted, durable conversation history |
-| **Knowledge (RAG)** | File/URL ingestion to SeaweedFS S3, PDF/DOCX/HTML/text/code parsing, secret scanning and redaction, heading-aware chunking, SHA-256 dedupe and versioning, local/Ollama or BYOK embeddings (OpenAI, Azure, Gemini, Cohere, Voyage, Jina, Mistral) with pgvector, Postgres full-text search, reciprocal rank fusion + lexical/BYOK reranking (Cohere, Voyage, Jina), cited answers with source cards, document manager UI, golden-set retrieval tests |
-| **Operations** | JSON request logs with request IDs and redaction, Prometheus metrics, health/readiness checks, audit events, Redis rate limiting with a bounded memory fallback |
-| **Autonomous agents** | Durable agent runs with Postgres checkpointer (`agent_checkpoints` / `agent_checkpoint_writes`), provider-backed tool-calling loop (27+ providers), per-run budgets (steps, tokens, cost, wall clock), cooperative cancel, human approval gates for tool calls, replay (`replay_of_run_id`), scheduled runs via Arq (`schedule_tick` every 5 min), prompt-injection framing (`<untrusted_content>`) on all retrieved/tool content |
-| **Graph RAG** | Entity linking + 1-2 hop neighborhood expansion + pathfinding; graph context injected into chat as untrusted data; extraction runs, review queue, provenance |
-| **PostgreSQL RLS** | Row-Level Security on all tenant tables; non-superuser non-owner runtime role (`telvyn_app`); migration owner vs runtime role separation; provisioning via `provision_runtime_role` |
-| **Malware scanning** | ClamAV INSTREAM fail-closed scanning for uploads in production; EICAR verified `422 malware_detected` |
-| **Web** | Premium black design system (aurora hero landing with provider marquee and animated stats, glass surfaces, spring micro-interactions via Framer Motion, Lucide icons everywhere), login/register, workspace and conversation navigation, streaming markdown chat with a knowledge toggle and source cards, document manager with drag-and-drop upload, provider key management, usage dashboard, admin audit log, responsive layout and keyboard focus states |
-| **Deployment** | Docker Compose stack, Caddy reverse proxy with SSE-safe routing, Alembic migrations, secret generation, backup/restore/health scripts, GitHub Actions CI |
+| **Knowledge (RAG)** | File/URL ingestion to S3-compatible storage, PDF/DOCX/HTML/text/code parsing, secret scanning and redaction, heading-aware chunking, SHA-256 dedupe and versioning, local/Ollama or BYOK embeddings (OpenAI, Azure, Gemini, Cohere, Voyage, Jina, Mistral) with pgvector, Postgres full-text search, reciprocal rank fusion + lexical/BYOK reranking (Cohere, Voyage, Jina), cited answers with source cards, document manager UI, golden-set retrieval tests |
+| **Graph RAG** | Entity extraction into Neo4j Community, review queue, provenance, 1–2 hop neighborhood expansion and pathfinding, graph context injected into chat as untrusted data, graph explorer page |
+| **Autonomous agents** | Durable agent runs with a Postgres checkpointer (`agent_checkpoints` / `agent_checkpoint_writes`), provider-backed tool-calling loop, per-run budgets (steps, tokens, cost, wall clock), cooperative cancel, human approval gates for tool calls, replay (`replay_of_run_id`), scheduled runs via the Arq `schedule_tick` cron, prompt-injection framing on all retrieved and tool content, `/runs` inspector |
+| **Security** | PostgreSQL RLS on all tenant tables with a non-superuser runtime role (`telvyn_app`), migration owner vs runtime role separation, ClamAV fail-closed upload scanning, SSRF guard with per-hop redirect validation and DNS pinning, sandboxed `execute_code`, audit events with request IDs, Redis rate limiting with a bounded memory fallback |
+| **Web** | Premium dark design system: aurora landing page, glass surfaces, Framer Motion micro-interactions, Lucide icons, login/register, workspace and conversation navigation, streaming markdown chat with knowledge toggle and source cards, document manager with drag-and-drop, provider key management, usage dashboard, admin audit log, agent runs inspector, responsive layout and keyboard focus states |
+| **Deployment** | Docker Compose stack, Caddy reverse proxy with SSE-safe routing, Alembic migrations, secret generation, backup/restore/health scripts, Fly.io API + worker, Vercel web, GitHub Actions CI |
 
-The infrastructure provisions pgvector, SeaweedFS, SearXNG, and Neo4j so
-advanced phases do not require a stack rewrite. The delivery checklist tracks
-what is implemented and verified: [`docs/platform/PROGRESS_CHECKLIST.md`](docs/platform/PROGRESS_CHECKLIST.md).
+## Screenshots
+
+| | |
+|---|---|
+| ![Landing page](docs/screenshots/landing-hero.png) | ![Login](docs/screenshots/login-desktop.png) |
+| ![Chat](docs/screenshots/app-chat.png) | ![Documents](docs/screenshots/app-documents.png) |
+| ![Agent runs](docs/screenshots/app-runs.png) | ![Providers](docs/screenshots/app-providers.png) |
 
 ## Architecture
 
@@ -56,21 +105,24 @@ what is implemented and verified: [`docs/platform/PROGRESS_CHECKLIST.md`](docs/p
 Browser
   │
   ▼
-Caddy :80/:443 ──► /api/* ──► FastAPI (uvicorn) ──► Postgres + pgvector
-  │                              │      │
-  └──► Next.js :3000             │      ├──► Redis (rate limits, Arq queue)
-                                 │      ├──► SeaweedFS S3 (document uploads)
-                                 │      ├──► SearXNG (future web tools)
-                                 │      └──► provider APIs / Ollama
+Caddy :80/:443 ──► /api/* ──► FastAPI (uvicorn) ──► Postgres + pgvector (RLS)
+  │                              │       │
+  └──► Next.js :3000             │       ├──► Redis (rate limits, Arq queue)
+                                 │       ├──► S3-compatible storage (documents)
+                                 │       ├──► Neo4j (knowledge graph)
+                                 │       ├──► SearXNG (web search tool)
+                                 │       ├──► ClamAV (upload scanning)
+                                 │       └──► provider APIs / Ollama
                                  │
-                                 └──► Arq worker (session cleanup, ingestion)
+                                 └──► Arq worker ──► agent runs, schedules,
+                                                      ingestion, retention purge
 ```
 
-- **`apps/web`** — Next.js 15 App Router, TypeScript, Tailwind.
-- **`apps/api`** — FastAPI, SQLAlchemy 2 async, Pydantic v2, Alembic.
+- **`apps/web`** — Next.js 15 App Router, TypeScript, Tailwind, Framer Motion.
+- **`apps/api`** — FastAPI, SQLAlchemy 2 async, Pydantic v2, Alembic, Arq, LangGraph.
 - **`infra/compose`** — the free stack, Caddyfile, Postgres init, SearXNG config.
-- **`infra/scripts`** — secret generation, backup, restore, health checks.
-- **`docs/platform`** — implementation plan, free hosting guide, progress checklist.
+- **`infra/scripts`** — secret generation, backup, restore, health checks, rollback rehearsal.
+- **`docs/platform`** — implementation plan, free hosting guide, progress checklist, ASVS review, cutover plan.
 
 ## Quick start
 
@@ -92,7 +144,7 @@ make ps          # container status
 make logs        # api, worker, web logs
 make health      # health/readiness checks through Caddy
 make down        # stop the stack
-make backup      # Postgres + SeaweedFS archive in .backups/
+make backup      # Postgres + object storage archive in .backups/
 ```
 
 ### Use a local model (optional)
@@ -149,18 +201,23 @@ SITE_ADDRESS=telvyn.example.com
 Apply migrations with `alembic upgrade head` (the Compose `migrate` service does
 this automatically). Back up `TELVYN_MASTER_KEY` separately from the database:
 without it, stored provider credentials cannot be decrypted. Full deployment
-notes are in [`docs/platform/FREE_HOSTING.md`](docs/platform/FREE_HOSTING.md).
+notes are in [`docs/platform/FREE_HOSTING.md`](docs/platform/FREE_HOSTING.md)
+and [`docs/platform/FLY_DEPLOY.md`](docs/platform/FLY_DEPLOY.md).
 
 ## Security
 
 The security model and current limitations are documented in
-[`SECURITY.md`](SECURITY.md). In short:
+[`SECURITY.md`](SECURITY.md), with an OWASP ASVS self-assessment in
+[`docs/platform/ASVS_REVIEW.md`](docs/platform/ASVS_REVIEW.md). In short:
 
-- Tenant isolation is enforced in the application layer today; PostgreSQL RLS
-  is planned as defense in depth.
+- Tenant isolation is enforced in the application layer and by PostgreSQL RLS
+  under a non-superuser runtime role.
 - Session tokens and CSRF tokens are never stored in plaintext.
 - Provider keys are encrypted at rest and never returned by the API.
-- Provider base URLs are validated against private/link-local destinations.
+- Uploads are malware-scanned before storage; the scanner is fail-closed in
+  production.
+- Provider and ingestion URLs are validated against private/link-local
+  destinations, redirect by redirect.
 - Audit events record actions, not secrets.
 
 Report vulnerabilities privately through GitHub security advisories. Do not
@@ -169,7 +226,7 @@ open a public issue.
 ## Tests and verification
 
 ```bash
-make test-api      # 75 tests
+make test-api      # API suite: 161 passed, 3 skipped (SQLite)
 make lint-api      # Ruff
 make web-lint
 make web-typecheck
@@ -177,42 +234,37 @@ make web-build
 make check         # all of the above
 ```
 
-The API suite covers crypto round-trips and tamper detection, password hashing,
-registration/login/logout, weak-password and duplicate-email rejection, CSRF,
-cross-tenant denial, credential encryption at rest, provider validation, chat
-streaming and failure cleanup, provider gateway adapters (Azure, Cohere,
-Bedrock) and BYOK embeddings/rerankers, usage aggregation, health/audit endpoints, and
-RAG: parsers/chunking/scanning units, upload→index→search, dedupe, reindex and
-delete propagation, chat citations, and a golden-set retrieval subset.
-CI additionally runs an Alembic upgrade → downgrade → upgrade round-trip
-against PostgreSQL 16 with pgvector, then validates the Compose configuration.
-
-Not verified in this workspace: Docker is unavailable here, so the stack was
-not booted; live provider calls require user keys or a running Ollama; browser
-E2E has not been run. The checklist marks those items accordingly.
-
-## Legacy Streamlit app
-
-The root-level `app.py`, `src/`, `knowledge/`, and the legacy
-`docker-compose.yml` are the original demo. They use a shared JSON history file,
-a single admin password, and a server-side Groq key — not a multi-tenant
-security model. Keep them for reference or delete the deployment; do not run
-them as the production service. If the legacy app is still live, rotate its
-Groq key, clear `data/chat_history.json`, and shut it down after cutover.
+The suite also passes against PostgreSQL with the RLS role
+(`TELVYN_TEST_DATABASE_URL` / `TELVYN_TEST_POSTGRES_URL`): 162 passed,
+2 skipped, plus the RLS cross-tenant suite. CI runs an Alembic
+upgrade → downgrade → upgrade round-trip against PostgreSQL 16 with pgvector,
+validates the Compose configuration, and runs pip-audit, npm audit, and Trivy.
+See [`docs/platform/PROGRESS_CHECKLIST.md`](docs/platform/PROGRESS_CHECKLIST.md)
+for the full evidence table, including live Fly/Vercel E2E results.
 
 ## Roadmap
 
 | Phase | Scope | State |
 |---|---|---|
-| 1 | Auth, tenancy, BYOK, streaming chat, usage, audit, web, deployment | Implemented |
-| 2 | Ingestion, pgvector hybrid retrieval, reranking, citations, document UI | Implemented |
-| 3 | Guarded agent runtime, real tools, approvals, budgets, run inspector | Not started |
-| 4 | Graph RAG with Neo4j Community, entity resolution, graph explorer | Not started |
-| 5 | RLS, sandboxing, malware scanning, quotas, observability, load tests | Not started |
-| 6 | Legacy data migration, parallel run, cutover | Not started |
+| 1 | Auth, tenancy, BYOK, streaming chat, usage, audit, web, deployment | Shipped |
+| 2 | Ingestion, pgvector hybrid retrieval, reranking, citations, document UI | Shipped |
+| 3 | Guarded agent runtime, real tools, approvals, budgets, run inspector | Shipped |
+| 4 | Graph RAG with Neo4j Community, entity resolution, graph explorer | Shipped |
+| 5 | RLS, sandboxing, malware scanning, quotas, observability, load tests | Shipped (load tests not run) |
+| 6 | Legacy data migration, parallel run, cutover | Migration done; cutover plan written, cutover pending |
 
 The detailed design and acceptance criteria are in
 [`docs/platform/IMPLEMENTATION_PLAN.md`](docs/platform/IMPLEMENTATION_PLAN.md).
+
+## Legacy Streamlit app
+
+The original Streamlit demo has been archived read-only under
+[`archive/legacy/`](archive/legacy/). It used a shared JSON history file, a
+single admin password, and a server-side Groq key — not a multi-tenant security
+model. Do not run it as a multi-user service. If it is still deployed, rotate
+its provider key, clear its shared history file, and shut it down after
+cutover. `docs/platform/PARALLEL_CUTOVER_PLAN.md` covers the cutover and
+rollback.
 
 ## License
 
