@@ -179,6 +179,26 @@ def create_engine(url: str, *, echo: bool = False) -> AsyncEngine:
     return engine
 
 
+_session_factory: async_sessionmaker[AsyncSession] | None = None
+
+
+def set_session_factory(factory: async_sessionmaker[AsyncSession]) -> None:
+    """Register the process-wide sessionmaker used by graph/store helpers."""
+    global _session_factory
+    _session_factory = factory
+
+
+def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    """Return the active application/worker sessionmaker.
+
+    Graph storage helpers and background jobs use this when they are invoked
+    outside a request-scoped FastAPI dependency.
+    """
+    if _session_factory is None:
+        raise RuntimeError("database session factory is not initialized")
+    return _session_factory
+
+
 def create_sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
     return async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 

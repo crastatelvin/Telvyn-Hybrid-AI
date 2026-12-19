@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -11,9 +12,12 @@ from app.services.providers.base import (
     ChatDelta,
     ChatMessage,
     ChatProvider,
+    CompletionResult,
     ModelInfo,
+    ToolCall,
     Usage,
     friendly_http_error,
+    parse_tool_arguments,
 )
 
 _ANTHROPIC_VERSION = "2023-06-01"
@@ -126,3 +130,109 @@ class AnthropicProvider(ChatProvider):
                     elif event_type == "message_stop":
                         break
         yield ChatDelta(usage=usage, done=True)
+
+    async def complete_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        model: str,
+        *,
+        max_tokens: int,
+        temperature: float,
+    ) -> CompletionResult:
+        system_parts: list[str] = []
+        conversation: list[dict[str, Any]] = []
+        for message in messages:
+            role = message.get("role")
+            content = message.get("content") or ""
+            if role == "system":
+                if content:
+                    system_parts.append(content)
+                continue
+            if role == "assistant":
+                blocks: list[dict[str, Any]] = []
+                if content:
+                    blocks.append({"type": "text", "text": content})
+                for call in message.get("tool_calls") or []:
+                    blocks.append(
+                        {
+                            "type": "tool_use",
+                            "id": call["id"],
+                            "name": call["name"],
+                            "input": call.get("arguments") or {},
+                        }
+                    )
+                if not blocks:
+                    blocks.append({"type": "text", "text": ""})
+                conversation.append({"role": "assistant", "content": blocks})
+            elif role == "tool":
+                block = {
+                    "type": "tool_result",
+                    "tool_use_id": message.get("tool_call_id") or "",
+                    "content": content,
+                }
+                last = conversation[-1] if conversation else None
+                if (
+                    last is not None
+                    and last["role"] == "user"
+                    and isinstance(last["content"], list)
+                    and all(item.get("type") == "tool_result" for item in last["content"])
+                ):
+                    last["content"].append(block)
+                else:
+                    conversation.append({"role": "user", "content": [block]})
+            else:
+                conversation.append({"role": "user", "content": content})
+        if not conversation or conversation[0]["role"] != "user":
+            conversation.insert(0, {"role": "user", "content": "Continue."})
+
+        payload: dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "messages": conversation,
+        }
+        if system_parts:
+            payload["system"] = "\n\n".join(system_parts)
+        if tools:
+            payload["tools"] = [
+                {
+                    "name": tool["function"]["name"],
+                    "description": tool["function"].get("description", ""),
+                    "input_schema": tool["function"].get("parameters") or {"type": "object"},
+                }
+                for tool in tools
+            ]
+        async with self._client() as client:
+            response = await client.post(
+                f"{self.base_url}/v1/messages", headers=self._headers(), json=payload
+            )
+            if response.status_code >= 400:
+                raise friendly_http_error(response, self.provider_label)
+            data = response.json()
+        text_parts: list[str] = []
+        tool_calls: list[ToolCall] = []
+        for block in data.get("content") or []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text" and block.get("text"):
+                text_parts.append(block["text"])
+            elif block.get("type") == "tool_use":
+                tool_calls.append(
+                    ToolCall(
+                        id=str(block.get("id") or f"toolu_{uuid.uuid4().hex[:12]}"),
+                        name=str(block.get("name") or ""),
+                        arguments=parse_tool_arguments(block.get("input")),
+                    )
+                )
+        usage_raw = data.get("usage") or {}
+        usage = Usage(
+            input_tokens=usage_raw.get("input_tokens"),
+            output_tokens=usage_raw.get("output_tokens"),
+        )
+        return CompletionResult(
+            content="".join(text_parts),
+            tool_calls=[call for call in tool_calls if call.name],
+            usage=usage,
+            finish_reason=data.get("stop_reason"),
+        )

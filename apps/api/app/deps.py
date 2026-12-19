@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -56,11 +57,86 @@ def _aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
+def _parse_ip(value: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    if not value:
+        return None
+    candidate = value.strip().strip('"')
+    if candidate.startswith("["):
+        # [ipv6]:port form
+        candidate = candidate[1:].split("]", 1)[0]
+    elif candidate.count(":") == 1 and "." in candidate:
+        # ipv4:port form
+        candidate = candidate.split(":", 1)[0]
+    try:
+        address = ipaddress.ip_address(candidate)
+    except ValueError:
+        return None
+    return address
+
+
+def _trusted_proxy_networks(raw: str) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for entry in raw.split(","):
+        item = entry.strip()
+        if not item:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(item, strict=False))
+        except ValueError:
+            continue
+    return networks
+
+
 def client_ip(request: Request) -> str | None:
+    """Resolve the client IP without trusting arbitrary forwarded headers.
+
+    Forwarded headers are honoured only when the immediate TCP peer is a
+    configured trusted proxy. For forwarded chains, entries are walked from
+    the right (closest to us) and the first non-proxy address wins, so a
+    client-supplied leftmost ``X-Forwarded-For`` value cannot spoof its
+    identity. ``Fly-Client-IP`` is set by Fly's edge proxy and takes
+    precedence when the request arrived through a trusted proxy.
+    """
+    settings = getattr(request.app.state, "settings", None)
+    raw_cidrs = getattr(
+        settings,
+        "trusted_proxy_cidrs",
+        "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,169.254.0.0/16",
+    )
+    networks = _trusted_proxy_networks(raw_cidrs)
+    peer_raw = request.client.host if request.client else None
+    peer = _parse_ip(peer_raw)
+
+    def _is_trusted(address: ipaddress.IPv4Address | ipaddress.IPv6Address | None) -> bool:
+        if address is None:
+            return False
+        return any(address in network for network in networks)
+
+    if not _is_trusted(peer):
+        # Direct connection from an untrusted peer: ignore forwarded headers.
+        return peer_raw[:64] if peer_raw else None
+
+    fly_client = _parse_ip(request.headers.get("fly-client-ip"))
+    if fly_client is not None:
+        return str(fly_client)[:64]
+
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
-        return forwarded.split(",")[0].strip()[:64]
-    return request.client.host[:64] if request.client else None
+        candidates = [_parse_ip(part) for part in forwarded.split(",")]
+        last_valid: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+        for candidate in reversed(candidates):
+            if candidate is None:
+                # Invalid entry: stop trusting anything further left and fall
+                # back to the closest valid hop already seen.
+                break
+            last_valid = candidate
+            if not _is_trusted(candidate):
+                return str(candidate)[:64]
+        if last_valid is not None:
+            return str(last_valid)[:64]
+    if peer is not None:
+        return str(peer)[:64]
+    return peer_raw[:64] if peer_raw else None
 
 
 async def get_context(request: Request, session: SessionDep) -> AuthContext:

@@ -16,13 +16,50 @@ os.environ.setdefault("TELVYN_ENV", "test")
 from app.config import Settings  # noqa: E402
 from app.factory import create_app  # noqa: E402
 
+PG_FULL_URL = os.environ.get("TELVYN_TEST_DATABASE_URL")
+
+
+async def _prepare_postgres_suite() -> None:
+    """Ensure tables exist once and clear rows between tests.
+
+    The full PostgreSQL suite runs as the migration/database owner so RLS is
+    exercised separately by ``tests/test_rls.py`` with the limited role.
+    """
+    from sqlalchemy import text
+
+    from app.db import Base, create_engine
+
+    engine = create_engine(PG_FULL_URL or "")
+    async with engine.begin() as connection:
+        await connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        await connection.run_sync(Base.metadata.create_all)
+        tables = [
+            row[0]
+            for row in (
+                await connection.execute(
+                    text(
+                        "SELECT tablename FROM pg_tables "
+                        "WHERE schemaname = 'public' AND tablename <> 'alembic_version'"
+                    )
+                )
+            ).all()
+        ]
+        if tables:
+            quoted = ", ".join(f'"{table}"' for table in tables)
+            await connection.execute(text(f"TRUNCATE TABLE {quoted} CASCADE"))
+    await engine.dispose()
+
 
 @pytest.fixture
 def settings(tmp_path) -> Settings:
+    if PG_FULL_URL:
+        database_url = PG_FULL_URL
+    else:
+        database_url = f"sqlite+aiosqlite:///{tmp_path}/telvyn-test.db"
     return Settings(
         TELVYN_SECRET_KEY="test-session-signing-key-that-is-long-enough-123",
         TELVYN_MASTER_KEY=base64.urlsafe_b64encode(b"m" * 32).decode("ascii"),
-        DATABASE_URL=f"sqlite+aiosqlite:///{tmp_path}/telvyn-test.db",
+        DATABASE_URL=database_url,
         TELVYN_ENV="test",
         TELVYN_COOKIE_SECURE=False,
         TELVYN_AUTO_CREATE_TABLES=True,
@@ -39,6 +76,8 @@ def settings(tmp_path) -> Settings:
 
 @pytest.fixture
 async def application(settings):
+    if PG_FULL_URL:
+        await _prepare_postgres_suite()
     app = create_app(settings)
     async with LifespanManager(app):
         yield app

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from typing import Any
 
 import httpx
 
@@ -15,6 +17,41 @@ from app.errors import ProviderError
 class ChatMessage:
     role: str
     content: str
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """A provider request to run a named tool with JSON arguments."""
+
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class CompletionResult:
+    """Non-streaming completion used by the agent tool-calling loop."""
+
+    content: str = ""
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    usage: Usage | None = None
+    finish_reason: str | None = None
+
+
+def parse_tool_arguments(raw: Any) -> dict[str, Any]:
+    """Normalise provider tool arguments (dict, JSON string, or invalid) to a dict."""
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return {}
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            return {"_raw": raw}
+        return parsed if isinstance(parsed, dict) else {"_value": parsed}
+    return {}
 
 
 @dataclass(frozen=True)
@@ -118,3 +155,29 @@ class ChatProvider(ABC):
         temperature: float,
     ) -> AsyncIterator[ChatDelta]:
         """Yield text deltas and a final usage delta."""
+
+    async def complete_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        model: str,
+        *,
+        max_tokens: int,
+        temperature: float,
+    ) -> CompletionResult:
+        """Run one tool-calling completion turn.
+
+        ``messages`` use the provider-neutral agent shape:
+        ``{"role": "system"|"user"|"assistant", "content": str}``, assistant
+        messages may carry ``tool_calls: [{"id","name","arguments"}]``, and
+        ``{"role": "tool", "tool_call_id": str, "name": str, "content": str}``
+        carries tool output. ``tools`` use the OpenAI function schema.
+        Adapters that do not implement tool calling raise a typed error so
+        the agent run fails cleanly instead of fabricating a plan.
+        """
+        raise ProviderError(
+            f"{getattr(self, 'provider_label', 'This provider')} does not support tool calling. "
+            "Use an OpenAI-compatible, Anthropic, Gemini, or Ollama model for agent runs.",
+            code="provider_tools_unsupported",
+            status_code=400,
+        )

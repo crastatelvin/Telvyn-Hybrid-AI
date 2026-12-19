@@ -349,7 +349,10 @@ class Chunk(Base):
 # Import agent models to register them with Base.metadata
 from app.services.agents.models import (  # noqa: E402,F401
     AgentApproval,
+    AgentCheckpoint,
+    AgentCheckpointWrite,
     AgentRun,
+    AgentSchedule,
     AgentStep,
     AgentTool,
     AgentToolInvocation,

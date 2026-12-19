@@ -12,10 +12,89 @@ from app.services.providers.base import (
     ChatDelta,
     ChatMessage,
     ChatProvider,
+    CompletionResult,
     ModelInfo,
+    ToolCall,
     Usage,
     friendly_http_error,
+    parse_tool_arguments,
 )
+
+
+def openai_tool_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert neutral agent messages into OpenAI chat-completions messages."""
+    converted: list[dict[str, Any]] = []
+    for message in messages:
+        role = message.get("role")
+        content = message.get("content") or ""
+        if role == "assistant":
+            tool_calls = message.get("tool_calls") or []
+            row: dict[str, Any] = {"role": "assistant", "content": content or None}
+            if tool_calls:
+                row["tool_calls"] = [
+                    {
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": json.dumps(call.get("arguments") or {}),
+                        },
+                    }
+                    for call in tool_calls
+                ]
+            elif not content:
+                row["content"] = ""
+            converted.append(row)
+        elif role == "tool":
+            converted.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": message.get("tool_call_id") or "",
+                    "content": content,
+                }
+            )
+        else:
+            converted.append({"role": role or "user", "content": content})
+    return converted
+
+
+def parse_openai_completion(payload: dict[str, Any]) -> CompletionResult:
+    """Parse an OpenAI-compatible chat completion response."""
+    choices = payload.get("choices") or []
+    message = (choices[0].get("message") or {}) if choices else {}
+    content = message.get("content")
+    if isinstance(content, list):
+        content = "".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        )
+    if not isinstance(content, str):
+        content = ""
+    tool_calls: list[ToolCall] = []
+    for index, raw in enumerate(message.get("tool_calls") or []):
+        if not isinstance(raw, dict):
+            continue
+        function = raw.get("function") or {}
+        name = function.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        tool_calls.append(
+            ToolCall(
+                id=str(raw.get("id") or f"call_{index}"),
+                name=name,
+                arguments=parse_tool_arguments(function.get("arguments")),
+            )
+        )
+    usage_raw = payload.get("usage") or {}
+    usage = None
+    if usage_raw:
+        usage = Usage(
+            input_tokens=usage_raw.get("prompt_tokens"),
+            output_tokens=usage_raw.get("completion_tokens"),
+        )
+    finish_reason = choices[0].get("finish_reason") if choices else None
+    return CompletionResult(
+        content=content, tool_calls=tool_calls, usage=usage, finish_reason=finish_reason
+    )
 
 
 def _extract_text(chunk: dict[str, Any]) -> str:
@@ -170,3 +249,45 @@ class OpenAICompatibleProvider(ChatProvider):
             if found:
                 usage = found
         yield ChatDelta(usage=usage, done=True)
+
+    async def complete_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        model: str,
+        *,
+        max_tokens: int,
+        temperature: float,
+    ) -> CompletionResult:
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": openai_tool_messages(messages),
+            "stream": False,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        async with self._client() as client:
+            response = await client.post(
+                f"{self.base_url}/chat/completions",
+                headers=self._headers(),
+                json=payload,
+            )
+            if (
+                response.status_code == 400
+                and ("max_completion_tokens" in response.text or "max_tokens" in response.text)
+                and "max_tokens" in payload
+            ):
+                retry_payload = dict(payload)
+                retry_payload["max_completion_tokens"] = retry_payload.pop("max_tokens")
+                response = await client.post(
+                    f"{self.base_url}/chat/completions",
+                    headers=self._headers(),
+                    json=retry_payload,
+                )
+            if response.status_code >= 400:
+                raise friendly_http_error(response, self.provider_label)
+            data = response.json()
+        return parse_openai_completion(data if isinstance(data, dict) else {})

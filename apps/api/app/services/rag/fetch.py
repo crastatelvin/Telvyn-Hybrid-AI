@@ -77,8 +77,9 @@ def _extract_title(data: bytes, content_type: str | None) -> str | None:
     return title[:300] if title else None
 
 
-async def fetch_url(url: str, settings: Settings) -> FetchedUrl:
-    max_bytes = settings.max_upload_mb * 1024 * 1024
+async def fetch_url(url: str, settings: Settings, *, max_bytes: int | None = None) -> FetchedUrl:
+    if max_bytes is None:
+        max_bytes = settings.max_upload_mb * 1024 * 1024
     current = url
     for _ in range(_MAX_REDIRECTS + 1):
         await _validate_fetch_url(current, allow_private=settings.allow_private_provider_urls)

@@ -81,6 +81,12 @@ class Settings(BaseSettings):
     chat_history_messages: int = Field(20, alias="TELVYN_CHAT_HISTORY_MESSAGES")
     chat_max_context_chars: int = Field(32000, alias="TELVYN_CHAT_MAX_CONTEXT_CHARS")
     chat_rate_limit_per_5m: int = Field(30, alias="TELVYN_CHAT_RATE_LIMIT_PER_5M")
+    # Proxies whose peer address is allowed to supply client-IP headers. Only
+    # used when the immediate TCP peer is inside one of these networks.
+    trusted_proxy_cidrs: str = Field(
+        "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,169.254.0.0/16",
+        alias="TELVYN_TRUSTED_PROXY_CIDRS",
+    )
 
     max_upload_mb: int = Field(25, alias="TELVYN_MAX_UPLOAD_MB")
 
@@ -101,6 +107,22 @@ class Settings(BaseSettings):
     agent_code_timeout_seconds: int = Field(60, alias="TELVYN_AGENT_CODE_TIMEOUT_SECONDS")
     agent_code_max_output_chars: int = Field(20000, alias="TELVYN_AGENT_CODE_MAX_OUTPUT_CHARS")
     agent_code_max_source_chars: int = Field(200_000, alias="TELVYN_AGENT_CODE_MAX_SOURCE_CHARS")
+    # Agent runtime budgets and pricing (used for cost budget enforcement).
+    agent_max_wall_seconds: int = Field(600, alias="TELVYN_AGENT_MAX_WALL_SECONDS")
+    agent_input_cost_per_million_usd: float = Field(
+        0.0, ge=0, alias="TELVYN_AGENT_INPUT_COST_PER_MILLION_USD"
+    )
+    agent_output_cost_per_million_usd: float = Field(
+        0.0, ge=0, alias="TELVYN_AGENT_OUTPUT_COST_PER_MILLION_USD"
+    )
+    agent_tool_timeout_seconds: float = Field(30.0, gt=0, alias="TELVYN_AGENT_TOOL_TIMEOUT_SECONDS")
+    agent_web_fetch_max_bytes: int = Field(1_000_000, gt=0, alias="TELVYN_AGENT_WEB_FETCH_MAX_BYTES")
+
+    # Web search (SearXNG JSON API)
+    searxng_url: str = Field("", alias="SEARXNG_URL")
+
+    # Graph context injection into chat/agent retrieval (optional profile)
+    graph_rag_enabled: bool = Field(False, alias="TELVYN_GRAPH_RAG_ENABLED")
 
     # Object storage: S3-compatible (SeaweedFS in the compose stack). The
     # "auto" backend uses S3 when credentials are set, otherwise local disk.
@@ -185,11 +207,13 @@ class Settings(BaseSettings):
         "agent_code_timeout_seconds",
         "agent_code_max_output_chars",
         "agent_code_max_source_chars",
+        "agent_max_wall_seconds",
+        "agent_web_fetch_max_bytes",
     )
     @classmethod
     def validate_positive_sandbox_limits(cls, value: int) -> int:
         if value <= 0:
-            raise ValueError("agent sandbox limits must be greater than zero")
+            raise ValueError("agent limits must be greater than zero")
         return value
 
     @model_validator(mode="after")

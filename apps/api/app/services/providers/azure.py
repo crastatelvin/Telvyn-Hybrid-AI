@@ -17,11 +17,17 @@ from app.services.providers.base import (
     ChatDelta,
     ChatMessage,
     ChatProvider,
+    CompletionResult,
     ModelInfo,
     Usage,
     friendly_http_error,
 )
-from app.services.providers.openai_compat import _extract_text, _extract_usage
+from app.services.providers.openai_compat import (
+    _extract_text,
+    _extract_usage,
+    openai_tool_messages,
+    parse_openai_completion,
+)
 
 
 def normalize_azure_base_url(base_url: str) -> str:
@@ -142,3 +148,30 @@ class AzureOpenAIProvider(ChatProvider):
             if found:
                 usage = found
         yield ChatDelta(usage=usage, done=True)
+
+    async def complete_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        model: str,
+        *,
+        max_tokens: int,
+        temperature: float,
+    ) -> CompletionResult:
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": openai_tool_messages(messages),
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        async with self._client() as client:
+            response = await client.post(
+                self._chat_url(model), headers=self._headers(), json=payload
+            )
+            if response.status_code >= 400:
+                raise friendly_http_error(response, self.provider_label)
+            data = response.json()
+        return parse_openai_completion(data if isinstance(data, dict) else {})

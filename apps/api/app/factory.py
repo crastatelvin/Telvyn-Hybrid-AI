@@ -16,7 +16,7 @@ from prometheus_client import Counter, Histogram
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import Settings
-from app.db import Base, create_engine, create_sessionmaker
+from app.db import Base, create_engine, create_sessionmaker, set_session_factory
 from app.errors import AppError
 from app.logging_config import configure_logging, request_id_var
 from app.routers import agents, audit, auth, chat, conversations, documents, graph, health, providers, usage, workspaces
@@ -53,6 +53,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         engine = create_engine(settings.database_url)
         sessionmaker: async_sessionmaker = create_sessionmaker(engine)
+        set_session_factory(sessionmaker)
         app.state.engine = engine
         app.state.sessionmaker = sessionmaker
         app.state.settings = settings

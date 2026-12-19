@@ -12,7 +12,7 @@ from arq.connections import RedisSettings
 from sqlalchemy import delete
 
 from app.config import Settings
-from app.db import create_engine, create_sessionmaker, tenant_scope, utcnow
+from app.db import create_engine, create_sessionmaker, set_session_factory, tenant_scope, utcnow
 from app.models import AuditLog, DocumentVersion, UserSession
 from app.services.rag.embeddings import get_embedder
 from app.services.rag.ingest import process_version
@@ -85,8 +85,10 @@ async def ingest_document(ctx: dict[str, Any], version_id: str) -> dict[str, Any
 async def startup(ctx: dict[str, Any]) -> None:
     settings = Settings()
     engine = create_engine(settings.database_url)
+    sessionmaker = create_sessionmaker(engine)
+    set_session_factory(sessionmaker)
     ctx["engine"] = engine
-    ctx["sessionmaker"] = create_sessionmaker(engine)
+    ctx["sessionmaker"] = sessionmaker
     ctx["settings"] = settings
     ctx["storage"] = get_storage(settings)
     ctx["embedder"] = get_embedder(settings)

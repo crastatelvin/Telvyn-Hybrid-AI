@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -11,9 +12,12 @@ from app.services.providers.base import (
     ChatDelta,
     ChatMessage,
     ChatProvider,
+    CompletionResult,
     ModelInfo,
+    ToolCall,
     Usage,
     friendly_http_error,
+    parse_tool_arguments,
 )
 
 
@@ -122,3 +126,123 @@ class GeminiProvider(ChatProvider):
                             output_tokens=metadata.get("candidatesTokenCount"),
                         )
         yield ChatDelta(usage=usage, done=True)
+
+    async def complete_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        model: str,
+        *,
+        max_tokens: int,
+        temperature: float,
+    ) -> CompletionResult:
+        system_parts: list[str] = []
+        contents: list[dict[str, Any]] = []
+        call_names: dict[str, str] = {}
+        for message in messages:
+            role = message.get("role")
+            content = message.get("content") or ""
+            if role == "system":
+                if content:
+                    system_parts.append(content)
+                continue
+            if role == "assistant":
+                parts: list[dict[str, Any]] = []
+                if content:
+                    parts.append({"text": content})
+                for call in message.get("tool_calls") or []:
+                    call_names[call["id"]] = call["name"]
+                    parts.append(
+                        {
+                            "functionCall": {
+                                "name": call["name"],
+                                "args": call.get("arguments") or {},
+                            }
+                        }
+                    )
+                if parts:
+                    contents.append({"role": "model", "parts": parts})
+            elif role == "tool":
+                name = message.get("name") or call_names.get(message.get("tool_call_id") or "", "")
+                response_payload: dict[str, Any] = {"content": content}
+                parts = [{"functionResponse": {"name": name, "response": response_payload}}]
+                if contents and contents[-1]["role"] == "user" and any(
+                    "functionResponse" in part for part in contents[-1]["parts"]
+                ):
+                    contents[-1]["parts"].extend(parts)
+                else:
+                    contents.append({"role": "user", "parts": parts})
+            else:
+                contents.append({"role": "user", "parts": [{"text": content}]})
+        payload: dict[str, Any] = {
+            "contents": contents,
+            "generationConfig": {
+                "maxOutputTokens": max_tokens,
+                "temperature": temperature,
+            },
+        }
+        if system_parts:
+            payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
+        if tools:
+            payload["tools"] = [
+                {
+                    "functionDeclarations": [
+                        {
+                            "name": tool["function"]["name"],
+                            "description": tool["function"].get("description", ""),
+                            "parameters": tool["function"].get("parameters") or {"type": "object"},
+                        }
+                        for tool in tools
+                    ]
+                }
+            ]
+        model_path = model if model.startswith("models/") else f"models/{model}"
+        async with self._client() as client:
+            response = await client.post(
+                f"{self.base_url}/{model_path}:generateContent",
+                params={"key": self.api_key},
+                json=payload,
+            )
+            if response.status_code >= 400:
+                raise friendly_http_error(response, self.provider_label)
+            data = response.json()
+        if "error" in data:
+            message = (data.get("error") or {}).get("message", "Gemini returned an error.")
+            raise ProviderError(message, code="provider_error")
+        candidates = data.get("candidates") or []
+        content_text: list[str] = []
+        tool_calls: list[ToolCall] = []
+        finish_reason = None
+        if candidates:
+            candidate = candidates[0] or {}
+            finish_reason = candidate.get("finishReason")
+            for part in (candidate.get("content") or {}).get("parts") or []:
+                if part.get("text"):
+                    content_text.append(part["text"])
+                if isinstance(part.get("functionCall"), dict):
+                    call = part["functionCall"]
+                    name = str(call.get("name") or "")
+                    if name:
+                        tool_calls.append(
+                            ToolCall(
+                                id=str(call.get("id") or f"call_{uuid.uuid4().hex[:12]}"),
+                                name=name,
+                                arguments=parse_tool_arguments(call.get("args")),
+                            )
+                        )
+            if finish_reason == "SAFETY":
+                raise ProviderError(
+                    "Gemini blocked the response for safety reasons.",
+                    code="provider_content_blocked",
+                )
+        metadata = data.get("usageMetadata") or {}
+        usage = Usage(
+            input_tokens=metadata.get("promptTokenCount"),
+            output_tokens=metadata.get("candidatesTokenCount"),
+        )
+        return CompletionResult(
+            content="".join(content_text),
+            tool_calls=tool_calls,
+            usage=usage,
+            finish_reason=finish_reason,
+        )
