@@ -24,6 +24,8 @@ node_modules/
 out/
 *.tsbuildinfo
 npm-debug.log*
+playwright-report/
+test-results/
 
 # Local data (legacy Streamlit and new stack)
 data/
