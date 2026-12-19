@@ -299,11 +299,17 @@ Steps:
    The `next.config.mjs` rewrite sends `/api/*` server-side to that URL, so
    browsers stay same-origin on the Vercel domain and cookies remain
    first-party (`SameSite=Lax` works). No CORS change is needed.
-3. Deploy from `apps/web` with `vercel --prod` (what this workspace did), or
-   merge `feat/production-platform` into `master` and let the Git integration
-   build. The project's production branch is `master`; the current live
-   deployment came from the CLI. Open the Vercel URL and verify `/login`
-   returns 200 and document uploads work end to end.
+3. Deploy through Git — merge `feat/production-platform` into `master` and let
+   the Git integration build — or promote a ready Git-built preview to
+   production (what the 2026-12-19 audit did after the Root Directory fix,
+   via `POST /v13/deployments` with `target: production` and the preview's
+   `deploymentId`). Do not run `vercel --prod` from `apps/web` once Root
+   Directory is `apps/web`: the CLI uploads `apps/web` as the deployment root
+   and fails with "The specified Root Directory \"apps/web\" does not exist".
+   A CLI deploy would need to run from the repo root with the project linked
+   there. The project's production branch is `master`; the live deployment is
+   now the Git build from `feat/production-platform` (`ac1df14`). Open the
+   Vercel URL and verify `/login` returns 200 and document uploads work.
 
 Caveats:
 
