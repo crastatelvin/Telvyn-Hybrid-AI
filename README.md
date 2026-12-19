@@ -261,5 +261,5 @@ The detailed design and acceptance criteria are in
 MIT. See [LICENSE](LICENSE).
 
 <div align="center">
-Built by Telvin Crasta · Self-hosted by default
+Built by Telvin Crasta
 </div>
