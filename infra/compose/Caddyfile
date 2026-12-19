@@ -1,0 +1,33 @@
+{
+	# SITE_ADDRESS accepts a hostname (automatic HTTPS) or http://localhost for local use.
+	# Add `email you@example.com` here if you want ACME certificate expiry notices.
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+{$SITE_ADDRESS:http://localhost} {
+	encode zstd gzip
+
+	# API first so SSE streams are not buffered by the Next.js rewrite layer.
+	handle /api/* {
+		reverse_proxy api:8000 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

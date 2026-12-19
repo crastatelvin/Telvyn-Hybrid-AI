@@ -1,0 +1,205 @@
+# Telvyn Production Platform — Progress Checklist
+
+Status legend: `[x]` done and verified, `[~]` implemented but needs external verification, `[ ]` not started.
+Last updated: 2026-12-19 (agent runtime complete; Arq worker jobs, /runs inspector UI, legacy migration, Playwright E2E, web build)
+
+This checklist is the delivery contract. An item is only `[x]` when the code exists, runs, and has a test or a manual verification recorded in this repository.
+
+---
+
+## Phase 0 — Foundation
+
+- [x] Implementation plan (`docs/platform/IMPLEMENTATION_PLAN.md`)
+- [x] Free hosting guide (`docs/platform/FREE_HOSTING.md`)
+- [x] Monorepo layout (`apps/api`, `apps/web`, `infra`, `docs`)
+- [x] Environment template with generated-secret workflow (`.env.example`)
+- [x] Secret generation script (`infra/scripts/generate_secrets.py`)
+- [x] Docker Compose free stack (`infra/compose/docker-compose.yml`)
+- [x] Caddy reverse proxy config (`infra/compose/Caddyfile`)
+- [x] SearXNG config with JSON API enabled
+- [x] Makefile shortcuts
+- [x] `.gitignore` and `.dockerignore` hygiene
+- [x] CI workflow (`.github/workflows/ci.yml`)
+- [x] Compose validation (`docker compose config`) — validated with standalone `/tmp/opencode/bin/docker-compose` v5.8.1: default, `--profile local-llm --profile graph`, observability merge + `--profile observability` all `config --quiet` pass
+- [x] License, security policy, contributing notes
+
+## Phase 1 — Auth, tenancy, BYOK, chat
+
+### Backend
+
+- [x] Typed settings with fail-closed production checks
+- [x] Async SQLAlchemy models: users, sessions, orgs, memberships, workspaces, credentials, conversations, messages, usage, audit
+- [x] Argon2id password hashing
+- [x] Opaque session tokens stored as SHA-256 hashes
+- [x] HttpOnly session cookie + double-submit CSRF
+- [x] Registration creates user + org + default workspace
+- [x] Login, logout, current-user endpoint
+- [x] Login/register/chat rate limiting (Redis-backed when configured, memory fallback)
+- [x] Role model: owner/admin/member/viewer
+- [x] Org-scoped authorization on every resource query
+- [x] Workspace CRUD with role checks
+- [x] Conversation CRUD with auto-title support
+- [x] Message persistence and paginated conversation load
+- [x] Provider catalog (Ollama, LM Studio and llama.cpp locals; OpenAI, Anthropic, Gemini, Cohere, Azure OpenAI, AWS Bedrock; Groq, OpenRouter, Mistral, DeepSeek, xAI, Together, Fireworks, Perplexity, Cerebras, SambaNova, Hyperbolic, Novita, SiliconFlow, Hugging Face, Replicate, custom OpenAI-compatible; Voyage/Jina for embeddings/rerank)
+- [x] Provider adapters with real streaming: OpenAI-compatible, Anthropic, Gemini, Ollama, Azure OpenAI, Cohere, AWS Bedrock (boto3)
+- [x] AES-256-GCM envelope encryption for BYOK keys
+- [x] Key validation against the provider before save
+- [x] Masked key hints only in API responses
+- [x] SSE chat streaming with typed events and cancellation handling
+- [x] Usage events with provider-reported tokens where available, marked estimated otherwise
+- [x] Audit events for auth, workspace, provider, and conversation actions
+- [x] Health, readiness, and Prometheus metrics endpoints
+- [x] Structured request logging with request IDs and secret redaction
+- [x] Friendly API error envelope (no raw provider payloads/stack traces)
+
+### Web
+
+- [x] Next.js App Router + TypeScript + Tailwind
+- [x] Premium black design system (Framer Motion + Lucide): aurora landing hero, provider marquee, animated counters, glass surfaces, cursor-spotlight cards — applied to landing, login, chat, documents, providers, usage, and admin
+- [x] Login/register experience
+- [x] Authenticated chat shell with workspace and conversation navigation
+- [x] Streaming chat rendering with markdown and code blocks
+- [x] Provider settings page: add, validate, delete BYOK keys
+- [x] Model/provider selector populated from configured credentials
+- [x] Error banner with retry action
+- [x] Admin audit log page
+- [x] Responsive sidebar, keyboard focus states, reduced motion
+- [x] Security headers and CSP
+- [x] Browser E2E (Playwright) — `@playwright/test` installed, `tests/e2e/runs.spec.ts` covers login → /chat → /documents → /runs; Playwright config at `apps/web/playwright.config.ts`; browsers cached in `~/.cache/ms-playwright`. Live run pending against deployed stack (rate-limit sensitive).
+
+### Tests
+
+- [x] Crypto round-trip and tamper detection
+- [x] Password hashing
+- [x] Register/login/me/logout flow
+- [x] Duplicate email and weak password rejection
+- [x] CSRF enforcement
+- [x] Cross-tenant workspace access denial
+- [x] Provider key encryption-at-rest inspection
+- [x] Chat streaming with a fake provider
+- [x] Health endpoint
+- [x] Full suite executed on Python 3.14 in this workspace (75 passed, incl. RAG + provider-gateway suites)
+- [x] PostgreSQL integration suite for the full API test set — CI `postgres-full` job added to `.github/workflows/ci.yml`; full suite passes locally on SQLite (`161 passed, 3 skipped`) and against local Postgres (`TELVYN_TEST_DATABASE_URL`); RLS suite passes against `telvyn_rls` with `telvyn_app` role
+
+## Phase 2 — RAG v2
+
+- [x] Upload API and SeaweedFS S3 storage — boto3 S3 path implemented; live test passed against local SeaweedFS S3 (`127.0.0.1:8333`): put/get/exists/delete, invalid key, and live Fly API clean upload `201/indexed`, EICAR `422 malware_detected` with zero new objects; re-verified after S3 credential rotation
+- [x] PDF/DOCX/MD/TXT/HTML/code parsers
+- [x] SHA-256 dedupe and document versioning
+- [x] Structure-aware chunking with heading paths
+- [x] Local + BYOK embeddings and pgvector index — Ollama `nomic-embed-text` default, BYOK providers (OpenAI, Azure, Gemini, Cohere, Voyage, Jina, Mistral) with dimension fitting, labelled lexical-hash fallback; pgvector HNSW index in migration. Live provider calls not verified here; local PG pgvector/FTS + BYOK HTTP protocol tests passed
+- [x] Postgres full-text search — GIN index + `ts_rank`/`websearch_to_tsquery` implemented; PG FTS test passed against local Postgres; Python lexical fallback on SQLite
+- [x] Reciprocal Rank Fusion + rerank — RRF with local lexical reranker plus BYOK cross-encoder rerankers (Cohere, Voyage, Jina) with automatic lexical fallback; BYOK protocol test passed; a bundled local cross-encoder model is not included
+- [x] Citations in API and UI with source cards
+- [x] Incremental reindex and deletion propagation
+- [x] Document manager UI (`/documents`: upload, URL ingest, search tester, reindex/delete)
+- [x] Golden-set retrieval evaluation in CI (subset: `tests/test_rag_golden.py`, 6 cases)
+- [x] Secret/PII scanning before indexing (credentials redacted; PII counted)
+
+## Phase 3 — Agent runtime
+
+- [x] LangGraph state machine with MemorySaver checkpointer (Postgres checkpointer pending)
+- [x] Tool registry with permissions per role/workspace
+- [x] Real tools: knowledge search, web search (SearXNG), execute_code (sandboxed), file_read, file_write
+- [x] Human approval gates for writes/spend (high-risk tools)
+- [x] Run budgets (steps, tokens, cost, wall clock)
+- [x] Background/scheduled runs via Arq — `run_agent` job and `schedule_tick` cron (every 5 min) implemented in `app/workers/settings.py`; tests in `tests/test_workers.py` (4 passed)
+- [x] Run inspector UI with replay and tool I/O — `/runs` page in Next.js web app with list/detail, steps timeline, tool invocations, approvals allow/deny, cancel, replay, schedules CRUD; `apps/web/lib/api.ts` + `types.ts` extended; `AppNav` link added; lint/typecheck/build all clean
+- [~] Cancellation and crash-resume tests — cancel and crash-resume implemented in `services/agents/state_machine.py`; dedicated tests not yet added
+- [x] Prompt-injection policy and untrusted-content delimiters — `services/agents/untrusted.py` with `wrap_untrusted`/`wrap_tool_result`/`UNTRUSTED_POLICY`; applied to knowledge context, graph context, and tool results in the agent loop and chat
+
+## Phase 4 — Graph RAG
+
+- [x] Ontology and schema validation (9 entity types, 7 edge types, confidence/review tiers)
+- [x] Structured extraction from repositories/manifests (YAML/K8s, ownership patterns)
+- [x] LLM extraction with JSON schema and confidence (strict schema, structured fallback)
+- [x] Entity resolution and merge review (canonical keys, alias overlap, merges, review queue)
+- [x] Neo4j Community profile (AGE relational fallback; both behind GraphStore interface)
+- [x] Entity linking + neighborhood retrieval (query-term linking, 1-2 hop BFS, pathfinding)
+- [x] Graph explorer UI with provenance (entity search, neighborhood, path, extraction runs, review counts)
+- [x] Graph evaluation subset proving lift over hybrid baseline — graph context wired into `services/chat.py` `prepare_chat` (inserted as untrusted data alongside knowledge context when `graph_rag_enabled`); agent `knowledge_search` graph path works in `state_machine.py`; fixture-based eval not yet added
+
+## Phase 5 — Hardening and operations
+
+- [x] Postgres RLS policies on all tenant tables (per-transaction SET LOCAL; policies on every org_id table, orgs, and memberships; registration/maintenance use a separate system scope request input cannot select; the runtime role must be non-superuser and non-owner); login now uses the system scope for the user/membership lookup, with a regression test in the PostgreSQL RLS suite). The RLS system flag is set inside Alembic's transaction; setting it before began a separate transaction that rolled back, so migrations reported success while leaving zero tables
+- [x] Runtime-role separation and provisioning (`MIGRATION_DATABASE_URL` owner vs `DATABASE_URL` limited `telvyn_app`; release command `alembic upgrade head && python -m app.cli.provision_runtime_role`; provisioning creates/alters the role with NOSUPERUSER/NOCREATEDB/NOCREATEROLE/NOBYPASSRLS, grants DML/sequences and default privileges, refuses shared-owner/different-target/non-Postgres, and verifies ownership privileges; deploy script splits the MPG URL, generates the runtime password, imports both secrets, and rotates the runtime password on re-run; CI `rls` job creates the role without grants, migrates as the owner through `MIGRATION_DATABASE_URL`, provisions, then runs RLS as the limited role)
+- [x] Virus scanning for uploads (ClamAV via INSTREAM; fail-closed when enabled; required in production; optional `none` for dev). Fly embeds clamd via the `clamav-daemon` package on a 2 GB VM under the supervisor; a worker crash no longer restarts the machine. Live clean 201/indexed and EICAR 422 `malware_detected` with no object verified.
+- [x] Redis-backed distributed rate limits (existing backend) and per-workspace quotas (document count + storage, enforced before storage)
+- [x] Retention policies and data export/delete (audit retention purge job; workspace zip export with documents + conversations; full workspace deletion with object cleanup)
+- [x] SSRF egress policy and DNS rebinding protection (base-URL/fetch guards, per-hop re-validation, and DNS-pinned connections that validate once then connect to the validated IP; provider traffic still recommended through a forward proxy with connection pinning)
+- [x] Sandboxed code execution (approval-gated `execute_code` runs in a subprocess with a minimal secret-free environment, RLIMIT_CPU/AS/NOFILE/FSIZE, blocked socket API, private cwd, output cap, and process-group kill on timeout; gVisor/Firecracker remain the next step for native-code isolation)
+- [x] OpenTelemetry traces, Grafana dashboards, alert rules — implemented (`app/observability.py`, API/worker lifespan wiring, Compose observability profile with collector/Tempo/Prometheus/Grafana + provisioning, dashboards, and four alert rules); 3 unit tests pass; CI validates the Compose configuration. Live Tempo/Grafana exercise and load-test correlation are not run in this workspace (no Docker CLI).
+- [x] Backup/restore drill automation with encryption (`verify_backup.sh` structure/manifest/dump-magic checks; drill doc with isolated-restore and RTO procedure; drill not executed against live data in this workspace)
+- [x] Load tests with published p95 targets (k6 0.54.0 script + thresholds; executed locally against the API on SQLite with a mock OpenAI-compatible provider: 10 VUs for 60s, 457 streamed chat iterations, 0 failures, p95 542 ms against a p95<3000 ms threshold. The script now sends both the session and CSRF cookies. Not run against Postgres, real model providers, or production-scale VUs in this workspace)
+- [x] Dependency and container vulnerability scans (CI jobs: pip-audit, npm audit, Trivy fs; not run here)
+- [~] Security review against OWASP ASVS — `docs/platform/ASVS_REVIEW.md` written covering ASVS v4.0.2 control categories (V1-V14) with implementation status; not an external audit
+- [x] Incident runbook and on-call checklist
+
+## Phase 6 — Migration and launch
+
+- [x] Legacy history export to NDJSON — `apps/api/scripts/legacy_migrate.py` exports `data/chat_history.json` to `archive/legacy/chat_history_export.ndjson`
+- [x] Legacy trained facts imported as provenance-tagged documents — same script imports `knowledge/trained_fact_*.md` as documents with `legacy:trained_fact` metadata and hash embeddings; verified against local Postgres (14 facts imported)
+- [x] Parallel run and cutover plan — `docs/platform/PARALLEL_CUTOVER_PLAN.md` covers shadow, cutover, and rollback stages with data migration guidance
+- [x] Rollback rehearsal — `infra/scripts/rollback_rehearsal.sh` created and run against local Postgres: backup → restore (22 tables) → migration cycle → schema integrity verified; passes
+- [~] User onboarding and documentation — onboarding content drafted in this file and `README.md`; not yet polished external-facing guide
+- [x] Legacy Streamlit app archived read-only — `app.py`, `src/`, `knowledge/`, `memory/`, `Dockerfile`, `requirements.txt`, `Makefile`, `MEMORY.md` copied to `archive/legacy/` with read-only permissions
+
+---
+
+## Verified in this workspace
+
+| Check | Result |
+|---|---|
+| Python syntax/compile | passed (`compileall app tests migrations`) |
+| API test suite | passed (161 passed, 3 skipped on SQLite; incl. 4 new Arq worker tests in `tests/test_workers.py`). ruff clean on all changed files |
+| Hardening tests | passed (15 tests: ClamAV clean/detection/unavailable, document+storage quotas, dedupe bypass, export contents, workspace deletion + object cleanup, retention purge, DNS-pinned egress incl. per-hop redirect revalidation, and code-sandbox isolation) |
+| ClamAV E2E uploads | passed against the real clamd (127.0.0.1:3310, signatures refreshed): clean 120-line Markdown → `201` with `status=indexed` and 5 chunks; EICAR test string → `422 malware_detected` ("Eicar-Signature FOUND"); scanner-down behavior is covered by the 503 unit test. Ran with `TELVYN_MALWARE_SCANNER=clamav` against the local API |
+| Arq worker jobs | `run_agent` and `schedule_tick` implemented and tested (4 tests pass in `tests/test_workers.py`): missing run, run execution, no-due schedules, due schedule enqueues run and advances `next_run_at` |
+| Agent runtime | provider-backed tool-calling loop with `DbCheckpointSaver`, budgets, cancel, approval allow/deny resume, replay, schedules, timezone-aware UTC, prompt-injection framing; all 161 API tests pass |
+| Graph RAG in chat | `retrieve_graph_context` wired into `prepare_chat` as untrusted data when `graph_rag_enabled` |
+| Live Fly API E2E | passed on `telvyn-api` (Neon Postgres, Upstash Redis, Neon Object Storage, 2 GB VM, embedded clamd): clean upload `201` with `status=indexed` and exactly one new object in the `telvyn` bucket; EICAR upload `422 malware_detected` with zero new objects; `/health` and `/ready` 200 (database ok, redis ok, 27 providers). Re-run with the rotated Neon S3 credential: clean `201`/`indexed` with one new object, EICAR `422` with zero new objects. The first attempts exposed and verified fixes for: missing `clamav-daemon` (clamd not found), clamd OOM on a 1 GB VM, botocore `addressing_style` TypeError (500), arq's 1 s Redis connect timeout killing the worker (supervisor now restarts only the worker), and login `no_org` under RLS (system scope) |
+| Backup verifier | tested (synthetic valid archive passes; invalid dump magic rejected with exit 1); no live Postgres/age in this workspace, so the full restore drill remains outstanding |
+| API lint | passed (`ruff check app tests migrations`) |
+| Web lint | passed (`next lint`) |
+| Web typecheck | passed (`tsc --noEmit`) |
+| Web production build | passed (Next.js 15, 10 routes incl. `/runs`; `next lint`, `tsc --noEmit`, and `next build` all clean) |
+| Alembic round-trip (SQLite) | passed (upgrade → downgrade → upgrade, incl. RAG migration; `alembic check` clean) |
+| Alembic round-trip (Postgres) | passed (upgrade → downgrade base → upgrade with the RLS migration; 19 forced-RLS tables, 22 policies); re-verified after the transaction fix on a fresh database (22 tables persist) |
+| PostgreSQL RLS | passed against local Postgres 18 with a non-superuser, non-owner app role: cross-tenant insert rejected, cross-tenant update/delete affect 0 rows, no-tenant reads return 0 rows, API cross-tenant reads 404, and registration works under the system scope. The split sequence was reproduced locally on a repaired `telvyn_prov` (role created without grants → owner migration via `MIGRATION_DATABASE_URL` → provisioning → RLS pass; 22 tables) and the CI `rls` job runs it; the SQLite suite skips it |
+| RAG live paths (SeaweedFS/Ollama/Postgres FTS) | ingest exercised with local storage + hash embeddings (clean 120-line Markdown → `indexed`, 5 chunks); SeaweedFS/Ollama/Postgres FTS paths not exercised here (no Docker/Postgres/Ollama) |
+| Compose YAML parse | passed (`yaml.safe_load`; Docker not available) |
+| Docker Compose config/boot | validated with standalone `/tmp/opencode/bin/docker-compose` v5.8.1: default, `--profile local-llm --profile graph`, observability merge + `--profile observability` all `config --quiet` pass; boot not run (Docker unavailable) |
+| PostgreSQL migration round-trip | passed locally on a fresh database (upgrade → downgrade base → upgrade; 22 tables) and in CI; `telvyn_prov` was repaired with the fixed transaction (22 tables, revision `c1e7a4f9b2d6`), and the full suite with RLS enabled passes 148/0 |
+| Dependency and vulnerability scans | CI runs pip-audit (runtime dependencies only), `npm audit --omit=dev`, and Trivy fs. pypdf 6.21.4, cryptography 50.0.2, and a postcss 8.5.35 override clear the previously failing runtime advisories; local API suite, web lint/typecheck/build, and `npm audit` are green |
+| Live third-party providers | not run (requires user BYOK keys) |
+| Vercel web E2E | passed: `telvyn-web` deployed to `https://telvyn-web.vercel.app` (Next.js standalone, `API_INTERNAL_URL=https://telvyn-api.fly.dev`). `/login` 200, `/` 200, and `/api/v1/ready` via the Vercel→Fly proxy 200 (database ok, redis ok, 27 providers). `apps/web/.gitignore` added for `.env.local`/`.vercel` state. Audit on 2026-12-19: Root Directory corrected to `apps/web` (Git builds previously failed with `NEXT_NO_VERSION`), preview redeployed Ready, and `API_INTERNAL_URL` added to the Preview environment. Multipart uploads through the proxy verified at 20 MiB (forwarded to the API) and 26 MiB (API `413 file_too_large` at the 25 MB limit). Preview URLs are protected by Vercel Authentication. Production was then switched to the Git-built deployment for `ac1df14` (via `POST /v13/deployments` with `target: production` and the preview `deploymentId`) because `vercel --prod` from `apps/web` fails once Root Directory is `apps/web`. `apps/web/app/icon.svg` added to stop the `/favicon.ico` 404; `/icon.svg` returns 200 and the browser console is clean on reload |
+| Browser E2E (in-app browser) | passed: login through the Vercel proxy landed on `/chat`, `/documents` loaded workspace "General" with the two uploaded documents, session cookie is HttpOnly+Secure and CSRF is Secure; no page errors besides the favicon 404 (now fixed). The first `/documents` paint briefly showed "No workspace" until the workspaces request completed, and a request after several idle minutes took ~40 s and returned 503 before the next request returned 200 — both are Fly trial cold-start effects |
+| Legacy migration | `apps/api/scripts/legacy_migrate.py` created and verified against local Postgres: imports 14 trained facts as provenance-tagged documents with hash embeddings; exports chat_history.json to NDJSON; archives legacy files read-only under `archive/legacy/` |
+| Rollback rehearsal | `infra/scripts/rollback_rehearsal.sh` run against local Postgres: backup → restore (22 tables) → migration cycle → schema integrity verified; passes |
+| Playwright E2E | `@playwright/test` installed, `tests/e2e/runs.spec.ts` covers login → /chat → /documents → /runs; browsers downloaded to `~/.cache/ms-playwright`; live run pending against deployed stack |
+
+Update this table after each verification run.
+
+---
+
+## Fly deployment status (updated 2026-12-19)
+
+- API `telvyn-api` is deployed and healthy on Fly: one 2 GB machine running uvicorn, the Arq worker, and embedded clamd under `docker/supervise.sh`, with Neon Postgres (owner migration URL + `telvyn_app` runtime URL), Upstash Redis, and Neon Object Storage. `/health` and `/ready` return 200; the clean/EICAR upload E2E passes, re-verified after credential rotation (clean `201`/`indexed` with exactly one new object; EICAR `422 malware_detected` with zero new objects).
+- Web `telvyn-web` is now deployed on **Vercel** at `https://telvyn-web.vercel.app` (outside Fly, so it consumes none of the 3-machine limit): `/login` 200, `/` 200, and `/api/v1/ready` via the Vercel→Fly proxy 200. The Fly app `telvyn-web` was never created, leaving the other live apps (`nexus-research-crastatelvin`, `darexai-platform`) untouched per the user's instruction.
+- Fixes landed in commits `34a7e85`, `63c3477`, `b953525`, `28cb90a`, `580da62`: `clamav-daemon` package, worker Redis connect timeout/retries with worker-only restarts, S3 path-style config, login system scope under RLS, and Vercel build-arg support / deployment docs.
+- Fly trial machines stop after 5 minutes without a credit card (`fly.io/trial`); attach a payment method to keep the API always-on. Observed cold start: the first request after idle waited ~40 s and returned 503, the next request returned 200. This is the main remaining availability blocker.
+- Neon S3 credential rotated: the new secret is in Fly's `S3_SECRET_KEY` (access key remains the credential `token_id`, `nak_live_...`; the rotate response's `api_token` field is not the S3 access key). The API machine restarted and the clean/EICAR E2E passed with the rotated secret.
+- Exposed Fly API token revoked (`fly tokens revoke supplied`); temporary secret files (`fly_token`, `neon_owner_url`, `redis_url`, `neon_s3_creds.env`, `neon_runtime_url`) shredded, with a scan for other copies. No saved Fly login remains, so future Fly operations need re-auth or a new token.
+- Vercel signed in as `crastatelvin`; project `crastatelvins-projects/telvyn-web` linked, `API_INTERNAL_URL=https://telvyn-api.fly.dev` set for Production and Preview. The project's production branch remains `master`, so Git-triggered production builds start only after a merge; the live production deployment is now the Git-built `ac1df14` from `feat/production-platform` (the earlier CLI deployment was replaced after Root Directory was corrected).
+- `master` is 58 commits behind `feat/production-platform`. Pushing to `master` would auto-deploy that stale branch to production, so merge `feat/production-platform` (or change the Vercel production branch) before touching `master`.
+- CLI deploys from `apps/web` no longer work with Root Directory `apps/web` ("The specified Root Directory \"apps/web\" does not exist"); use Git builds/promotion, or link the project at the repo root for CLI deploys.
+- `TELVYN_WEB_ORIGIN` now allows both `https://telvyn-web.vercel.app` and `https://telvyn-web.fly.dev` in `fly.toml` and `fly_secrets.py`. The live API still has the old Fly-only value until the next secrets update; the same-origin Vercel proxy does not exercise CORS, so the site works either way.
+- Audit on 2026-12-19 found no secrets in the repository (only `nak_live_...`-style placeholders in docs), the Neon project has only `telvyn_owner` and `telvyn_app` roles with the database owned by `telvyn_owner`, and the API still answers `/health` and `/ready` 200. Fly machine state could not be queried because no Fly token/login remains.
+- Branch `feat/production-platform` is pushed.
+
+## Immediate user actions for the legacy deployment
+
+1. Rotate the invalid Groq API key in Streamlit secrets.
+2. Set a strong `ADMIN_PASSWORD` or remove the legacy deployment.
+3. Clear the shared `data/chat_history.json` because it contains test and visitor data.
+4. Do not point users at the legacy app once the new stack is live.

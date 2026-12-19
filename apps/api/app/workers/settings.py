@@ -1,0 +1,215 @@
+"""Arq worker: background jobs and scheduled maintenance."""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import timedelta
+from typing import Any
+
+from arq import cron
+from arq.connections import RedisSettings
+from sqlalchemy import delete, select
+
+from app.config import Settings
+from app.db import create_engine, create_sessionmaker, set_session_factory, tenant_scope, utcnow
+from app.models import AuditLog, DocumentVersion, User, UserSession
+from app.services.agents.models import AgentRun, AgentSchedule
+from app.services.agents.state_machine import create_agent_run, run_agent_step
+from app.services.rag.embeddings import get_embedder
+from app.services.rag.ingest import process_version
+from app.services.rag.storage import get_storage
+
+logger = logging.getLogger(__name__)
+
+
+async def heartbeat(ctx: dict[str, Any]) -> str:
+    return utcnow().isoformat()
+
+
+async def cleanup_sessions(ctx: dict[str, Any]) -> int:
+    sessionmaker = ctx["sessionmaker"]
+    async with tenant_scope(system=True):
+        async with sessionmaker() as session:
+            cutoff = utcnow() - timedelta(days=30)
+            result = await session.execute(
+                delete(UserSession).where(
+                    (UserSession.expires_at < utcnow())
+                    | ((UserSession.revoked_at.is_not(None)) & (UserSession.revoked_at < cutoff))
+                )
+            )
+            await session.commit()
+            removed = result.rowcount or 0
+    logger.info("session cleanup removed %s rows", removed)
+    return removed
+
+
+async def purge_expired(ctx: dict[str, Any]) -> dict[str, int]:
+    """Retention job: delete audit logs past the configured retention window."""
+    settings = ctx["settings"]
+    sessionmaker = ctx["sessionmaker"]
+    removed = {"audit_logs": 0}
+    if settings.audit_retention_days > 0:
+        cutoff = utcnow() - timedelta(days=settings.audit_retention_days)
+        async with tenant_scope(system=True):
+            async with sessionmaker() as session:
+                result = await session.execute(delete(AuditLog).where(AuditLog.created_at < cutoff))
+                await session.commit()
+                removed["audit_logs"] = result.rowcount or 0
+    logger.info("retention purge removed %s", removed)
+    return removed
+
+
+async def ingest_document(ctx: dict[str, Any], version_id: str) -> dict[str, Any]:
+    """Arq job: parse, scan, chunk, embed, and index one document version.
+
+    Embedder is None: process_version resolves the document workspace's
+    BYOK embedding credential (or the settings default) itself.
+    """
+    settings = ctx["settings"]
+    sessionmaker = ctx["sessionmaker"]
+    storage = ctx["storage"]
+    vid = uuid.UUID(version_id)
+
+    # Resolve the owning tenant under the bootstrap scope, then process as that
+    # tenant so RLS still scopes every read and write in the job.
+    async with tenant_scope(system=True):
+        async with sessionmaker() as session:
+            version = await session.get(DocumentVersion, vid)
+            org_id = version.org_id if version is not None else None
+    if org_id is None:
+        return {"status": "missing", "version_id": version_id}
+
+    async with tenant_scope(org_id=org_id):
+        return await process_version(sessionmaker, storage, None, settings, vid)
+
+
+async def run_agent(ctx: dict[str, Any], run_id: str) -> dict[str, Any]:
+    """Arq job: execute one or more super-steps of an agent run.
+
+    The job loads the run, binds the run's tenant scope, and drives the
+    provider-backed tool-calling loop. Result status is reflected back in the
+    ``agent_runs`` row.
+    """
+    settings = ctx["settings"]
+    sessionmaker = ctx["sessionmaker"]
+    rid = uuid.UUID(run_id)
+
+    async with sessionmaker() as session:
+        run = await session.get(AgentRun, rid)
+        if run is None:
+            return {"status": "missing", "run_id": run_id}
+
+        async with tenant_scope(org_id=run.org_id):
+            user = None
+            if run.user_id is not None:
+                user = await session.get(User, run.user_id)
+            user_roles: list[str] = []
+            run = await run_agent_step(session, run, user, user_roles, settings)
+            await session.commit()
+
+    return {"status": run.status, "run_id": run_id}
+
+
+async def schedule_tick(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Cron job: enqueue a ``run_agent`` job for every due schedule.
+
+    Due = enabled and ``next_run_at <= now``. After creating the run the
+    schedule's ``last_run_at`` is advanced and ``next_run_at`` is moved forward
+    by ``interval_seconds`` (one-shot schedules are disabled).
+    """
+    sessionmaker = ctx["sessionmaker"]
+
+    # Fetch due schedules under the bootstrap/system scope.
+    async with sessionmaker() as session:
+        async with tenant_scope(system=True):
+            stmt = select(AgentSchedule).where(
+                AgentSchedule.enabled.is_(True),
+                AgentSchedule.next_run_at <= utcnow(),
+            )
+            due = list((await session.execute(stmt)).scalars().all())
+
+    results: list[str] = []
+    for sched in due:
+        async with sessionmaker() as session:
+            async with tenant_scope(org_id=sched.org_id):
+                schedule = await session.get(AgentSchedule, sched.id)
+                if schedule is None or not schedule.enabled:
+                    continue
+
+                run = await create_agent_run(
+                    session,
+                    org_id=schedule.org_id,
+                    workspace_id=schedule.workspace_id,
+                    user_id=schedule.user_id,
+                    agent_type=schedule.agent_type,
+                    provider=schedule.provider,
+                    model=schedule.model,
+                    goal=schedule.goal,
+                    context=schedule.context,
+                    schedule_id=schedule.id,
+                    max_steps=schedule.max_steps,
+                    max_tokens=schedule.max_tokens,
+                    max_cost_usd=schedule.max_cost_usd,
+                    requires_approval=schedule.requires_approval,
+                )
+
+                schedule.last_run_at = utcnow()
+                if schedule.interval_seconds is not None:
+                    schedule.next_run_at = utcnow() + timedelta(
+                        seconds=schedule.interval_seconds
+                    )
+                else:
+                    # One-shot schedule: disable after firing.
+                    schedule.enabled = False
+
+                await session.commit()
+
+        results.append(str(run.id))
+
+    logger.info("schedule_tick enqueued %s agent runs", len(results))
+    return {"schedules_due": len(due), "runs": results}
+
+
+async def startup(ctx: dict[str, Any]) -> None:
+    settings = Settings()
+    engine = create_engine(settings.database_url)
+    sessionmaker = create_sessionmaker(engine)
+    set_session_factory(sessionmaker)
+    ctx["engine"] = engine
+    ctx["sessionmaker"] = sessionmaker
+    ctx["settings"] = settings
+    ctx["storage"] = get_storage(settings)
+    ctx["embedder"] = get_embedder(settings)
+    from app.observability import setup_telemetry
+
+    ctx["otel_shutdown"] = setup_telemetry(settings, service_name="telvyn-worker", engine=engine)
+    logger.info("worker started")
+
+
+async def shutdown(ctx: dict[str, Any]) -> None:
+    otel_shutdown = ctx.get("otel_shutdown")
+    if otel_shutdown is not None:
+        otel_shutdown()
+    engine = ctx.get("engine")
+    if engine is not None:
+        await engine.dispose()
+    logger.info("worker stopped")
+
+
+class WorkerSettings:
+    functions = [heartbeat, cleanup_sessions, ingest_document, purge_expired, run_agent]
+    cron_jobs = [
+        cron(cleanup_sessions, minute=17, run_at_startup=True, unique=True),
+        cron(purge_expired, hour=3, minute=15, unique=True),
+        cron(schedule_tick, minute="*/5", run_at_startup=False, unique=True),
+    ]
+    on_startup = startup
+    on_shutdown = shutdown
+    redis_settings = RedisSettings.from_dsn(Settings().redis_url)
+    redis_settings.conn_timeout = 10
+    redis_settings.conn_retries = 5
+    redis_settings.retry_on_timeout = True
+    max_jobs = 10
+    job_timeout = 600
+    keep_result = 3600

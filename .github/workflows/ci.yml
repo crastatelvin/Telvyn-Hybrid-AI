@@ -1,0 +1,265 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master, feat/production-platform]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    name: API lint and tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/api/pyproject.toml
+      - name: Install
+        working-directory: apps/api
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Ruff
+        working-directory: apps/api
+        run: ruff check app tests migrations
+      - name: Pytest
+        working-directory: apps/api
+        run: pytest -q
+
+  migrations:
+    name: PostgreSQL migration round-trip
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: telvyn
+          POSTGRES_PASSWORD: telvyn-ci-password
+          POSTGRES_DB: telvyn
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U telvyn -d telvyn"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql+asyncpg://telvyn:telvyn-ci-password@localhost:5432/telvyn
+      TELVYN_ENV: test
+      TELVYN_SECRET_KEY: ci-session-signing-key-that-is-at-least-32-characters
+      TELVYN_MASTER_KEY: bW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW0=
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/api/pyproject.toml
+      - name: Install
+        working-directory: apps/api
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Upgrade, downgrade, upgrade
+        working-directory: apps/api
+        run: |
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+
+  rls:
+    name: PostgreSQL row-level security
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: telvyn
+          POSTGRES_PASSWORD: telvyn-ci-password
+          POSTGRES_DB: telvyn
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U telvyn -d telvyn"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TELVYN_SECRET_KEY: ci-session-signing-key-that-is-at-least-32-characters
+      TELVYN_MASTER_KEY: bW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW0=
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/api/pyproject.toml
+      - name: Install
+        working-directory: apps/api
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Create the limited role without grants
+        working-directory: apps/api
+        run: |
+          PGPASSWORD=telvyn-ci-password psql -h localhost -U telvyn -d telvyn -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'telvyn_app') THEN
+              CREATE ROLE telvyn_app LOGIN PASSWORD 'telvyn_app'
+                NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+            END IF;
+          END $$;
+          SQL
+      - name: Migrate as the owner, not the runtime role
+        working-directory: apps/api
+        env:
+          DATABASE_URL: postgresql+asyncpg://telvyn_app:telvyn_app@localhost:5432/telvyn
+          MIGRATION_DATABASE_URL: postgresql+asyncpg://telvyn:telvyn-ci-password@localhost:5432/telvyn
+        run: alembic upgrade head
+      - name: Provision runtime grants
+        working-directory: apps/api
+        env:
+          DATABASE_URL: postgresql+asyncpg://telvyn_app:telvyn_app@localhost:5432/telvyn
+          MIGRATION_DATABASE_URL: postgresql+asyncpg://telvyn:telvyn-ci-password@localhost:5432/telvyn
+        run: python -m app.cli.provision_runtime_role
+      - name: RLS tests as the limited role
+        working-directory: apps/api
+        env:
+          TELVYN_TEST_POSTGRES_URL: postgresql+asyncpg://telvyn_app:telvyn_app@localhost:5432/telvyn
+        run: pytest tests/test_rls.py -q
+
+  postgres-full:
+    name: PostgreSQL full API suite
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: telvyn
+          POSTGRES_PASSWORD: telvyn-ci-password
+          POSTGRES_DB: telvyn
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U telvyn -d telvyn"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TELVYN_TEST_DATABASE_URL: postgresql+asyncpg://telvyn:telvyn-ci-password@localhost:5432/telvyn
+      TELVYN_SECRET_KEY: ci-session-signing-key-that-is-at-least-32-characters
+      TELVYN_MASTER_KEY: bW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW0=
+      TELVYN_ENV: test
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/api/pyproject.toml
+      - name: Install
+        working-directory: apps/api
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Pytest (SQLite-only RLS suite skips without TELVYN_TEST_POSTGRES_URL)
+        working-directory: apps/api
+        run: pytest -q
+
+  web:
+    name: Web lint, typecheck, build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install
+        working-directory: apps/web
+        run: npm ci --no-audit --no-fund
+      - name: Lint
+        working-directory: apps/web
+        run: npm run lint
+      - name: Typecheck
+        working-directory: apps/web
+        run: npm run typecheck
+      - name: Build
+        working-directory: apps/web
+        run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+
+  security:
+    name: Dependency and vulnerability scans
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+      - name: pip-audit
+        working-directory: apps/api
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pip-audit
+          # Runtime dependencies only; dev tools (pytest etc.) are not shipped.
+          pip install .
+          pip-audit
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: npm audit (production dependencies)
+        working-directory: apps/web
+        run: |
+          npm ci --no-audit --no-fund
+          npm audit --omit=dev --audit-level=high
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: CRITICAL
+          exit-code: "1"
+
+  compose:
+    name: Compose configuration
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Prepare environment
+        run: |
+          cp .env.example .env
+          python3 infra/scripts/generate_secrets.py
+      - name: Validate
+        run: docker compose --env-file .env -f infra/compose/docker-compose.yml config --quiet
+      - name: Validate optional profiles
+        run: docker compose --env-file .env -f infra/compose/docker-compose.yml --profile local-llm --profile graph config --quiet
+      - name: Validate observability profile
+        run: |
+          docker compose --env-file .env \
+            -f infra/compose/docker-compose.yml \
+            -f infra/compose/observability/docker-compose.observability.yml \
+            --profile observability config --quiet
+      - name: Verify tracing wiring
+        run: |
+          docker compose --env-file .env \
+            -f infra/compose/docker-compose.yml \
+            -f infra/compose/observability/docker-compose.observability.yml \
+            --profile observability config --format json \
+            | jq -e '(.services.api.environment.TELVYN_OTEL_ENABLED | tostring) == "true"
+              and .services.api.environment.TELVYN_OTEL_ENDPOINT == "http://otel-collector:4318"
+              and (.services.worker.environment.TELVYN_OTEL_SERVICE_NAME | tostring) == "telvyn-worker"'

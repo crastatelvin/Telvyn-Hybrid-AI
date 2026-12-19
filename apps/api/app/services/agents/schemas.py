@@ -1,0 +1,252 @@
+"""Agent runtime request/response schemas."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class AgentRunCreate(BaseModel):
+    agent_type: str = Field(min_length=1, max_length=60)
+    goal: str = Field(min_length=1, max_length=8000)
+    conversation_id: uuid.UUID | None = None
+    context: dict[str, Any] | None = None
+    provider: str | None = None
+    model: str | None = None
+    schedule_id: uuid.UUID | None = None
+    replay_of_run_id: uuid.UUID | None = None
+    max_steps: int = Field(default=20, ge=1, le=100)
+    max_tokens: int = Field(default=100_000, ge=1_000, le=1_000_000)
+    max_cost_usd: float | None = Field(default=None, ge=0.01, le=1000.0)
+    requires_approval: bool = False
+
+
+class AgentRunUpdate(BaseModel):
+    goal: str | None = Field(default=None, min_length=1, max_length=8000)
+    max_steps: int | None = Field(default=None, ge=1, le=100)
+    max_tokens: int | None = Field(default=None, ge=1_000, le=1_000_000)
+    max_cost_usd: float | None = Field(default=None, ge=0.01, le=1000.0)
+
+
+class AgentRunOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    org_id: uuid.UUID
+    workspace_id: uuid.UUID
+    conversation_id: uuid.UUID | None
+    user_id: uuid.UUID | None
+    agent_type: str
+    provider: str | None
+    model: str | None
+    schedule_id: uuid.UUID | None
+    replay_of_run_id: uuid.UUID | None
+    status: str
+    goal: str
+    context: dict[str, Any] | None
+    state: dict[str, Any] | None
+    result: dict[str, Any] | None
+    error: str | None
+    max_steps: int
+    max_tokens: int
+    max_cost_usd: float | None
+    requires_approval: bool
+    approval_action: str | None
+    approval_actor_id: uuid.UUID | None
+    approval_reason: str | None
+    approval_at: datetime | None
+    step_count: int
+    tokens_used: int
+    cost_usd: float
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+
+
+class AgentStepOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    org_id: uuid.UUID
+    run_id: uuid.UUID
+    step_number: int
+    kind: str
+    name: str
+    status: str
+    input: dict[str, Any] | None
+    output: dict[str, Any] | None
+    error: str | None
+    tokens_used: int
+    cost_usd: float
+    latency_ms: int | None
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+
+
+class AgentRunDetail(AgentRunOut):
+    steps: list[AgentStepOut] = Field(default_factory=list)
+
+
+class AgentApprovalRequest(BaseModel):
+    action: Literal["allow", "deny"] = Field(...)
+    reason: str | None = Field(default=None, max_length=2000)
+
+
+class AgentApprovalOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    org_id: uuid.UUID
+    run_id: uuid.UUID
+    step_id: uuid.UUID | None
+    action: str
+    reason: str | None
+    actor_id: uuid.UUID | None
+    tool_name: str | None
+    tool_args: dict[str, Any] | None
+    created_at: datetime
+    decided_at: datetime | None
+
+
+class AgentToolCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    label: str = Field(min_length=1, max_length=120)
+    description: str = Field(min_length=1, max_length=2000)
+    kind: Literal["builtin", "custom", "mcp"] = "builtin"
+    risk: Literal["low", "medium", "high", "critical"] = "low"
+    requires_approval: bool = False
+    allowed_roles: list[str] = Field(default_factory=list)
+    allowed_workspaces: list[uuid.UUID] | None = None
+    config_schema: dict[str, Any] | None = None
+    enabled: bool = True
+
+
+class AgentToolUpdate(BaseModel):
+    label: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, min_length=1, max_length=2000)
+    risk: Literal["low", "medium", "high", "critical"] | None = None
+    requires_approval: bool | None = None
+    allowed_roles: list[str] | None = None
+    allowed_workspaces: list[uuid.UUID] | None = None
+    config_schema: dict[str, Any] | None = None
+    enabled: bool | None = None
+
+
+class AgentToolOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    org_id: uuid.UUID
+    name: str
+    label: str
+    description: str
+    kind: str
+    risk: str
+    requires_approval: bool
+    allowed_roles: list[str]
+    allowed_workspaces: list[uuid.UUID] | None
+    config_schema: dict[str, Any] | None
+    enabled: bool
+    created_by: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AgentToolInvocationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    org_id: uuid.UUID
+    run_id: uuid.UUID
+    step_id: uuid.UUID
+    tool_name: str
+    tool_args: dict[str, Any] | None
+    tool_result: dict[str, Any] | None
+    approved: bool
+    approval_id: uuid.UUID | None
+    actor_id: uuid.UUID | None
+    latency_ms: int | None
+    error: str | None
+    created_at: datetime
+
+
+class AgentResumeRequest(BaseModel):
+    """Resume a waiting_approval run after an approval decision."""
+    approval_id: uuid.UUID
+    action: Literal["allow", "deny"]
+    reason: str | None = Field(default=None, max_length=2000)
+
+
+class AgentCancelRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+# ---------------------------------------------------------------------------
+# Schedules
+# ---------------------------------------------------------------------------
+
+
+class AgentScheduleCreate(BaseModel):
+    agent_type: str = Field(min_length=1, max_length=60)
+    goal: str = Field(min_length=1, max_length=8000)
+    context: dict[str, Any] | None = None
+    provider: str | None = None
+    model: str | None = None
+    max_steps: int = Field(default=20, ge=1, le=100)
+    max_tokens: int = Field(default=100_000, ge=1_000, le=1_000_000)
+    max_cost_usd: float | None = Field(default=None, ge=0.01, le=1000.0)
+    requires_approval: bool = False
+    interval_seconds: int | None = Field(default=None, ge=60, le=43_200)
+    next_run_at: datetime
+    enabled: bool = True
+
+
+class AgentScheduleUpdate(BaseModel):
+    goal: str | None = Field(default=None, min_length=1, max_length=8000)
+    agent_type: str | None = Field(default=None, min_length=1, max_length=60)
+    provider: str | None = None
+    model: str | None = None
+    max_steps: int | None = Field(default=None, ge=1, le=100)
+    max_tokens: int | None = Field(default=None, ge=1_000, le=1_000_000)
+    max_cost_usd: float | None = Field(default=None, ge=0.01, le=1000.0)
+    requires_approval: bool | None = None
+    interval_seconds: int | None = Field(default=None, ge=60, le=43_200)
+    next_run_at: datetime | None = None
+    enabled: bool | None = None
+
+
+class AgentScheduleOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    org_id: uuid.UUID
+    workspace_id: uuid.UUID
+    user_id: uuid.UUID | None
+    agent_type: str
+    provider: str | None
+    model: str | None
+    context: dict[str, Any] | None
+    max_steps: int
+    max_tokens: int
+    max_cost_usd: float | None
+    requires_approval: bool
+    interval_seconds: int | None
+    next_run_at: datetime
+    last_run_at: datetime | None
+    enabled: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# Replay
+# ---------------------------------------------------------------------------
+
+
+class AgentReplayRequest(BaseModel):
+    """Create a replay run of an existing run."""
+    reason: str | None = Field(default=None, max_length=2000)
