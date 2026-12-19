@@ -256,12 +256,6 @@ for the full evidence table, including live Fly/Vercel E2E results.
 The detailed design and acceptance criteria are in
 [`docs/platform/IMPLEMENTATION_PLAN.md`](docs/platform/IMPLEMENTATION_PLAN.md).
 
-## Legacy Streamlit app
-
-The original Streamlit demo is archived read-only under
-[`archive/legacy/`](archive/legacy/). It is not the production service; see
-[`SECURITY.md`](SECURITY.md) before running it anywhere.
-
 ## License
 
 MIT. See [LICENSE](LICENSE).
