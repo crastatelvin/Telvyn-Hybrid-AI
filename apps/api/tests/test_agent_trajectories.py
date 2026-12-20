@@ -390,3 +390,117 @@ async def test_retryable_failure_schedules_retry_trajectory(trajectory_env, monk
         )
         assert retry_steps, "retry was not recorded on the trajectory"
     await assert_trajectory_invariants(sessionmaker, run_id)
+
+
+async def test_delegation_trajectory(trajectory_env, monkeypatch):
+    from app.services.providers.base import Usage
+
+    settings, sessionmaker, _ = trajectory_env
+    settings.agent_input_cost_per_million_usd = 1.0
+    settings.agent_output_cost_per_million_usd = 2.0
+    usage = Usage(input_tokens=10, output_tokens=5)
+
+    script = [
+        CompletionResult(
+            content="",
+            tool_calls=[
+                ToolCall(
+                    id="call_1",
+                    name="delegate_task",
+                    arguments={
+                        "goal": "find deployment facts",
+                        "agent_type": "researcher",
+                        "max_steps": 2,
+                    },
+                )
+            ],
+            usage=usage,
+        ),
+        CompletionResult(content="Child findings.", usage=usage),
+        CompletionResult(content="Parent used the child.", usage=usage),
+    ]
+    run_id, provider = await run_scenario(trajectory_env, monkeypatch, script)
+
+    async with sessionmaker() as session:
+        parent = await session.get(AgentRun, run_id)
+        assert parent.status == "completed"
+        assert parent.result["content"] == "Parent used the child."
+        children = list(
+            (
+                await session.execute(
+                    select(AgentRun).where(AgentRun.parent_run_id == run_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(children) == 1
+        child = children[0]
+        assert child.agent_type == "researcher"
+        assert child.status == "completed"
+        assert child.result["content"] == "Child findings."
+        assert child.context["delegation_depth"] == 1
+        assert "delegate_task" not in child.context["agent_profile"]["allowed_tools"]
+        assert child.tokens_used == 15
+        # Parent owns its two turns plus the child's usage (budget accounting).
+        assert parent.tokens_used == 45
+        per_call_cost = (10 / 1_000_000) * 1.0 + (5 / 1_000_000) * 2.0
+        assert child.cost_usd == pytest.approx(per_call_cost)
+        assert parent.cost_usd == pytest.approx(per_call_cost * 3)
+
+    assert len(provider.calls) == 3
+    child_tools = provider.calls[1]["tools"]
+    assert "delegate_task" not in child_tools
+    assert "knowledge_search" in child_tools
+    assert any(
+        message.get("role") == "tool" and "Child findings." in str(message.get("content"))
+        for message in provider.calls[2]["messages"]
+    )
+    await assert_trajectory_invariants(sessionmaker, run_id)
+
+
+async def test_subagent_cannot_delegate_further(trajectory_env, monkeypatch):
+    script = [
+        tool_turn("delegate_task", {"goal": "outer task"}),
+        tool_turn("delegate_task", {"goal": "nested task"}, call_id="call_2"),
+        answer("Child finished."),
+        answer("Parent finished."),
+    ]
+    run_id, _ = await run_scenario(trajectory_env, monkeypatch, script)
+    _, sessionmaker, _ = trajectory_env
+
+    async with sessionmaker() as session:
+        parent = await session.get(AgentRun, run_id)
+        assert parent.status == "completed"
+        child = (
+            await session.execute(
+                select(AgentRun).where(AgentRun.parent_run_id == run_id)
+            )
+        ).scalars().one()
+        assert child.status == "completed"
+        grandchildren = (
+            await session.execute(
+                select(AgentRun).where(AgentRun.parent_run_id == child.id)
+            )
+        ).scalars().all()
+        assert grandchildren == []
+        child_steps = list(
+            (
+                await session.execute(
+                    select(AgentStep)
+                    .where(AgentStep.run_id == child.id)
+                    .order_by(AgentStep.step_number)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        blocked = [
+            step
+            for step in child_steps
+            if step.kind == "tool" and step.name == "delegate_task"
+        ]
+        assert blocked and blocked[0].status == "failed"
+        assert "delegat" in (blocked[0].error or "").lower()
+
+    await assert_trajectory_invariants(sessionmaker, run_id)

@@ -385,6 +385,7 @@ async def get_run(
         "model": run.model,
         "schedule_id": run.schedule_id,
         "replay_of_run_id": run.replay_of_run_id,
+        "parent_run_id": run.parent_run_id,
         "status": run.status,
         "goal": run.goal,
         "context": run.context,

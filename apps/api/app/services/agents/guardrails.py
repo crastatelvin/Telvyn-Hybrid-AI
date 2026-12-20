@@ -56,6 +56,7 @@ async def enforce_org_agent_limits(
         spent = await session.scalar(
             select(func.coalesce(func.sum(AgentRun.cost_usd), 0.0)).where(
                 AgentRun.org_id == org_id,
+                AgentRun.parent_run_id.is_(None),
                 AgentRun.created_at >= _period_start(now, period),
             )
         )

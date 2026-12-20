@@ -457,6 +457,14 @@ export default function RunsPage() {
           <div className="mb-4 flex items-center gap-2">
             <Link2 size={16} className="cursor-pointer text-zinc-400 hover:text-white" onClick={() => router.push("/runs")} />
             <h2 className="text-lg font-semibold">Run {detail.id.slice(0, 8)}</h2>
+            {detail.parent_run_id && (
+              <button
+                onClick={() => router.push(`/runs?run=${detail.parent_run_id}`)}
+                className="ml-1 rounded border border-violet-500/30 px-1.5 py-0.5 text-[10px] text-violet-300 hover:bg-violet-500/10"
+              >
+                sub-run of {detail.parent_run_id.slice(0, 8)}
+              </button>
+            )}
             <span className={`ml-2 px-2 py-0.5 rounded text-xs border ${statusBadge(detail.status)}`}>
               {detail.status}
             </span>

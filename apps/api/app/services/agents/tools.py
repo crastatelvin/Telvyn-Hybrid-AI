@@ -11,6 +11,7 @@ Provides a permissioned tool registry and real executable tools:
 - ``file_read`` / ``file_write``: tenant/workspace-scoped object storage
 - ``file_list`` / ``file_search`` / ``file_delete``: agent file lifecycle
 - ``schedule_task``: create a one-shot or recurring background run (approval required)
+- ``delegate_task``: run a read-only specialist sub-agent and return its answer
 """
 
 from __future__ import annotations
@@ -90,6 +91,9 @@ class BaseTool(ABC):
     # TELVYN_AGENT_TOOL_TIMEOUT_SECONDS. Tools that manage their own longer
     # timeout (the code sandbox) set this explicitly.
     timeout_seconds: float | None = None
+    # When True, the runtime folds the tool result's ``usage`` (tokens/cost)
+    # into the parent run's budget counters (used by delegated sub-agents).
+    propagates_usage: bool = False
 
     @abstractmethod
     async def execute(
@@ -1810,6 +1814,171 @@ class ScheduleTaskTool(BaseTool):
         }
 
 
+DELEGABLE_TOOL_NAMES = (
+    "web_search",
+    "web_fetch",
+    "knowledge_search",
+    "document_read",
+    "graph_query",
+    "file_read",
+    "file_list",
+    "file_search",
+    "recall",
+)
+
+
+class DelegateTaskTool(BaseTool):
+    """Run a focused, read-only specialist sub-agent and return its answer."""
+
+    name = "delegate_task"
+    description = (
+        "Delegate a focused sub-task to a specialist agent with read-only tools "
+        "and return its answer. Use for independent research or analysis that "
+        "would otherwise clutter this run. Sub-agents cannot delegate further."
+    )
+    risk = "medium"
+    requires_approval = False
+    allowed_roles = {"owner", "admin", "member"}
+    propagates_usage = True
+    config_schema = {
+        "type": "object",
+        "properties": {
+            "goal": {"type": "string", "description": "Concrete sub-task for the sub-agent"},
+            "agent_type": {
+                "type": "string",
+                "enum": ["researcher", "analyst", "coder", "general"],
+                "default": "general",
+            },
+            "max_steps": {"type": "integer", "minimum": 1, "maximum": 8, "default": 4},
+        },
+        "required": ["goal"],
+    }
+
+    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        goal = str(args.get("goal") or "").strip()
+        if not goal or len(goal) > 4000:
+            raise ToolError("goal must be 1-4000 characters", "INVALID_ARGS")
+        agent_type = str(args.get("agent_type") or "general")
+        if agent_type not in {"researcher", "analyst", "coder", "general"}:
+            agent_type = "general"
+        max_steps = args.get("max_steps", 4)
+        if (
+            not isinstance(max_steps, int)
+            or isinstance(max_steps, bool)
+            or not 1 <= max_steps <= 8
+        ):
+            max_steps = 4
+        return {"goal": goal, "agent_type": agent_type, "max_steps": max_steps}
+
+    async def execute(
+        self,
+        session: AsyncSession,
+        run: AgentRun,
+        step: AgentStep,
+        args: dict[str, Any],
+        user: User | None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        del step
+        from app.services.agents.leases import (
+            LeaseLostError,
+            claim_run,
+            worker_identity,
+        )
+        from app.services.agents.state_machine import create_agent_run, run_agent_step
+
+        settings = settings or get_settings()
+        context = run.context if isinstance(run.context, dict) else {}
+        depth = context.get("delegation_depth", 0)
+        if not isinstance(depth, int) or depth >= 1:
+            raise ToolError("Sub-agents cannot delegate further.", "DELEGATION_DEPTH")
+
+        remaining_steps = int(run.max_steps or 0) - int(run.step_count or 0)
+        if remaining_steps <= 0:
+            raise ToolError("No step budget is left to delegate.", "BUDGET_EXHAUSTED")
+        remaining_tokens = int(run.max_tokens or 0) - int(run.tokens_used or 0)
+        child_max_cost = None
+        if run.max_cost_usd is not None:
+            remaining_cost = max(
+                0.0, float(run.max_cost_usd) - float(run.cost_usd or 0.0)
+            )
+            if remaining_cost <= 0:
+                raise ToolError("No cost budget is left to delegate.", "BUDGET_EXHAUSTED")
+            child_max_cost = remaining_cost / 2
+
+        child = await create_agent_run(
+            session,
+            org_id=run.org_id,
+            workspace_id=run.workspace_id,
+            user_id=run.user_id,
+            agent_type=args["agent_type"],
+            goal=args["goal"],
+            provider=run.provider,
+            model=run.model,
+            context={
+                "delegation_depth": depth + 1,
+                "parent_run_id": str(run.id),
+                "agent_profile": {"allowed_tools": list(DELEGABLE_TOOL_NAMES)},
+            },
+            max_steps=min(args["max_steps"], remaining_steps),
+            max_tokens=min(20_000, max(1, remaining_tokens)),
+            max_cost_usd=child_max_cost,
+            requires_approval=False,
+            max_attempts=1,
+            parent_run_id=run.id,
+        )
+        await session.flush()
+
+        claim = await claim_run(
+            session,
+            child.id,
+            owner=worker_identity(),
+            settings=settings,
+            org_id=run.org_id,
+        )
+        await session.commit()
+        if claim.lease is None or claim.run is None:
+            raise ToolError(
+                f"Could not start the sub-agent ({claim.reason}).", "SUBAGENT_CLAIM_FAILED"
+            )
+
+        try:
+            child = await run_agent_step(
+                session,
+                claim.run,
+                user,
+                [],
+                settings,
+                lease_token=claim.lease.token,
+            )
+        except LeaseLostError as exc:
+            raise ToolError(
+                "The sub-agent lost its execution lease.", "SUBAGENT_LEASE_LOST"
+            ) from exc
+
+        if child.status == "waiting_approval":
+            # Delegation only advertises read-only tools; never leave a child
+            # parked on an approval the parent cannot decide.
+            child.status = "failed"
+            child.error = "Sub-agent requested approval; delegation allows read-only tools only."
+            child.completed_at = utcnow()
+            await session.commit()
+
+        result: dict[str, Any] = {
+            "sub_run_id": str(child.id),
+            "status": child.status,
+            "summary": (child.result or {}).get("summary"),
+            "answer": (child.result or {}).get("content"),
+            "usage": {
+                "tokens_used": int(child.tokens_used or 0),
+                "cost_usd": float(child.cost_usd or 0.0),
+            },
+        }
+        if child.status != "completed":
+            result["error"] = child.error or f"Sub-agent ended with status {child.status}."
+        return result
+
+
 class RememberTool(BaseTool):
     """Explicitly save a user or workspace memory (approval required)."""
 
@@ -2163,6 +2332,7 @@ tool_registry.register(FileSearchTool())
 tool_registry.register(FileWriteTool())
 tool_registry.register(FileDeleteTool())
 tool_registry.register(ScheduleTaskTool())
+tool_registry.register(DelegateTaskTool())
 tool_registry.register(RememberTool())
 tool_registry.register(RecallTool())
 tool_registry.register(ForgetTool())

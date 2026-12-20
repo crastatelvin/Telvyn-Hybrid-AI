@@ -316,6 +316,7 @@ export type AgentRun = {
   model: string | null;
   schedule_id: string | null;
   replay_of_run_id: string | null;
+  parent_run_id: string | null;
   status: string;
   goal: string;
   context: Record<string, unknown> | null;

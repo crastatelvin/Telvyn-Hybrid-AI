@@ -62,6 +62,7 @@ class AgentRunOut(BaseModel):
     model: str | None
     schedule_id: uuid.UUID | None
     replay_of_run_id: uuid.UUID | None
+    parent_run_id: uuid.UUID | None
     status: str
     goal: str
     context: dict[str, Any] | None

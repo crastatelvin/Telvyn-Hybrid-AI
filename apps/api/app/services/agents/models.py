@@ -67,6 +67,10 @@ class AgentRun(Base):
     replay_of_run_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True
     )
+    # Set on runs spawned by a parent run's delegate_task tool.
+    parent_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     status: Mapped[str] = mapped_column(String(30), default="pending", index=True)
     goal: Mapped[str] = mapped_column(Text)
     context: Mapped[dict[str, Any] | None] = mapped_column("metadata", JSON, nullable=True)

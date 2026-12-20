@@ -1053,6 +1053,11 @@ async def _execute_tool_call(
             settings=settings,
             approved_approval_id=approved_approval_id,
         )
+        if getattr(tool, "propagates_usage", False) and isinstance(result, dict):
+            usage = result.get("usage")
+            if isinstance(usage, dict):
+                state.tokens_used += int(usage.get("tokens_used") or 0)
+                state.cost_usd += float(usage.get("cost_usd") or 0.0)
         framed = summarize_result_for_model(result)
         step.status = "completed"
         step.completed_at = utcnow()
@@ -1127,6 +1132,7 @@ async def create_agent_run(
     model: str | None = None,
     schedule_id: uuid.UUID | None = None,
     replay_of_run_id: uuid.UUID | None = None,
+    parent_run_id: uuid.UUID | None = None,
     max_steps: int = 20,
     max_tokens: int = 100_000,
     max_cost_usd: float | None = None,
@@ -1150,6 +1156,7 @@ async def create_agent_run(
         model=model,
         schedule_id=schedule_id,
         replay_of_run_id=replay_of_run_id,
+        parent_run_id=parent_run_id,
         status="pending",
         goal=goal,
         context=context,
