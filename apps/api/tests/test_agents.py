@@ -1405,6 +1405,87 @@ class TestAgentAPI:
         assert planner and planner[0]["status"] == "failed"
         assert detail["state"]["plan"] is None
 
+    async def test_org_budget_and_concurrency_guardrails(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        application,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        from sqlalchemy import select
+
+        from app.db import utcnow
+        from app.services.agents.models import AgentRun
+
+        settings = application.state.settings
+        settings.agent_daily_budget_usd = 0.5
+        try:
+            async with application.state.sessionmaker() as session:
+                ws = (
+                    await session.execute(
+                        select(Workspace).where(Workspace.id == uuid.UUID(workspace_id))
+                    )
+                ).scalar_one()
+                session.add(
+                    AgentRun(
+                        org_id=ws.org_id,
+                        workspace_id=ws.id,
+                        agent_type="general",
+                        goal="already spent",
+                        status="completed",
+                        max_steps=1,
+                        max_tokens=1000,
+                        cost_usd=0.6,
+                        completed_at=utcnow(),
+                    )
+                )
+                await session.commit()
+            blocked = await client.post(
+                f"/api/v1/agents/runs?workspace_id={workspace_id}",
+                json={"agent_type": "general", "goal": "over budget"},
+                headers=auth_headers,
+            )
+            assert blocked.status_code == 429, blocked.text
+            assert "budget" in blocked.text
+        finally:
+            settings.agent_daily_budget_usd = 0.0
+
+        class _FakeAgentProvider:
+            async def complete_with_tools(self, messages, tools, model, *, max_tokens, temperature):
+                from app.services.providers.base import CompletionResult
+
+                return CompletionResult(content="Done.", tool_calls=[])
+
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider",
+            lambda *a, **k: _FakeAgentProvider(),
+        )
+        settings.agent_max_concurrent_runs_per_org = 1
+        try:
+            first = await client.post(
+                f"/api/v1/agents/runs?workspace_id={workspace_id}",
+                json={"agent_type": "general", "goal": "first"},
+                headers=auth_headers,
+            )
+            assert first.status_code == 201, first.text
+            second = await client.post(
+                f"/api/v1/agents/runs?workspace_id={workspace_id}",
+                json={"agent_type": "general", "goal": "second"},
+                headers=auth_headers,
+            )
+            assert second.status_code == 429, second.text
+
+            # Executing the existing run excludes itself from the active count.
+            executed = await client.post(
+                f"/api/v1/agents/runs/{first.json()['id']}/execute?workspace_id={workspace_id}",
+                headers=auth_headers,
+            )
+            assert executed.status_code == 200, executed.text
+            assert executed.json()["status"] == "completed"
+        finally:
+            settings.agent_max_concurrent_runs_per_org = 0
+
     async def test_viewer_cannot_create_or_execute_runs(
         self,
         client: httpx.AsyncClient,

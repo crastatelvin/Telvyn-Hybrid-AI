@@ -21,6 +21,7 @@ from app.errors import RateLimitError
 from app.models import Conversation, Membership
 from app.routers.workspaces import get_workspace
 from app.services.agents.dispatch import enqueue_agent_run
+from app.services.agents.guardrails import enforce_org_agent_limits
 from app.services.agents.leases import (
     SETTLED_STREAM_STATUSES,
     LeaseLostError,
@@ -200,6 +201,7 @@ async def create_run(
     _require_writer(context)
     workspace_id = await _get_workspace_id(context, db, workspace_id)
     await _enforce_rate_limit(request, context, settings, "create_run")
+    await enforce_org_agent_limits(db, settings, context.org.id)
     if payload.conversation_id is not None:
         conversation = await db.get(Conversation, payload.conversation_id)
         if (
@@ -483,6 +485,9 @@ async def execute_run_step(
             status_code=400,
             detail=f"Cannot execute run in status '{run.status}'",
         )
+    await enforce_org_agent_limits(
+        db, settings, context.org.id, exclude_run_id=run.id
+    )
 
     dispatched = False
     if settings.agent_async_execution:
@@ -580,6 +585,9 @@ async def resume_run(
             status_code=400,
             detail=f"Run is not waiting for approval (status: {run.status})",
         )
+    await enforce_org_agent_limits(
+        db, settings, context.org.id, exclude_run_id=run.id
+    )
 
     user_roles = await _user_roles(db, context)
     run = await resume_agent_run(
@@ -770,6 +778,9 @@ async def decide_approval(
             status_code=400,
             detail=f"Run is not waiting for approval (status: {run.status})",
         )
+    await enforce_org_agent_limits(
+        db, settings, context.org.id, exclude_run_id=run.id
+    )
 
     user_roles = await _user_roles(db, context)
     run = await resume_agent_run(
