@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.db import get_session_factory, utcnow
-from app.errors import ConflictError, ForbiddenError
+from app.errors import AppError, ConflictError, ForbiddenError, NotFoundError
 from app.models import Conversation, Message, User
 from app.services.agents.leases import (
     LeaseLostError,
@@ -60,6 +60,8 @@ from app.services.agents.models import (
 )
 from app.services.agents.tools import (
     ToolApprovalRequired,
+    ToolError,
+    _agent_object_key,  # noqa: PLC2701 - shared workspace namespace helper
     summarize_result_for_model,
     tool_registry,
 )
@@ -900,6 +902,51 @@ async def _auxiliary_llm_call(
 
 # ===================== Tool Execution =====================
 
+async def _approval_preview(
+    run: AgentRun,
+    settings: Settings,
+    tool_name: str,
+    args: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Human-readable preview for write approvals (currently file writes)."""
+    if tool_name != "file_write":
+        return None
+    import difflib
+
+    from app.services.rag.storage import get_storage
+
+    try:
+        stored_key = _agent_object_key(run, str(args.get("object_key") or ""))
+    except ToolError:
+        return None
+    after = str(args.get("content") or "")
+    try:
+        before = (await get_storage(settings).get(stored_key)).decode(
+            "utf-8", errors="replace"
+        )
+    except NotFoundError:
+        before = ""
+    except AppError:
+        return None
+    diff = "\n".join(
+        difflib.unified_diff(
+            before.splitlines(),
+            after.splitlines(),
+            fromfile=f"{args.get('object_key')} (current)",
+            tofile=f"{args.get('object_key')} (proposed)",
+            lineterm="",
+            n=2,
+        )
+    )
+    limit = 12_000
+    return {
+        "kind": "file_write",
+        "object_key": args.get("object_key"),
+        "diff": diff[:limit] or "(no textual change)",
+        "truncated": len(diff) > limit,
+    }
+
+
 async def _execute_tool_call(
     session: AsyncSession,
     run: AgentRun,
@@ -982,6 +1029,9 @@ async def _execute_tool_call(
         }
         step.input = validated_args
         step.output = {"approval_id": str(approval.id), "status": "waiting_approval"}
+        preview = await _approval_preview(run, settings, tool_call.name, validated_args)
+        if preview is not None:
+            step.output["preview"] = preview
         raise ToolApprovalRequired(tool_call.name, validated_args, approval.id)
 
     step.input = validated_args

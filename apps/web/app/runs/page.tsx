@@ -1262,6 +1262,12 @@ function RunDetail({
 
   const isWaiting = run.status === "waiting_approval";
   const pendingApproval = approvals.find((a) => a.action === "pending");
+  const approvalStep = pendingApproval
+    ? run.steps.find((step) => step.id === pendingApproval.step_id)
+    : undefined;
+  const approvalPreview = approvalStep?.output?.preview as
+    | { kind?: string; object_key?: string; diff?: string; truncated?: boolean }
+    | undefined;
   const resultContent = run.result && typeof run.result.content === "string" ? run.result.content : null;
   const resultSummary = run.result && typeof run.result.summary === "string" ? run.result.summary : null;
 
@@ -1337,6 +1343,32 @@ function RunDetail({
           <div className="mb-3 rounded bg-black/20 p-2 font-mono text-xs text-amber-100">
             {preview(pendingApproval.tool_args)}
           </div>
+          {approvalPreview?.diff && (
+            <div className="mb-3 rounded bg-black/30 p-2 font-mono text-[10px] leading-relaxed">
+              <p className="mb-1 text-amber-300">
+                Proposed change to {approvalPreview.object_key}
+                {approvalPreview.truncated ? " (truncated)" : ""}
+              </p>
+              <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words">
+                {approvalPreview.diff.split("\n").map((line, index) => (
+                  <span
+                    key={index}
+                    className={
+                      line.startsWith("+") && !line.startsWith("+++")
+                        ? "block text-emerald-300"
+                        : line.startsWith("-") && !line.startsWith("---")
+                          ? "block text-red-300"
+                          : line.startsWith("@@")
+                            ? "block text-sky-300"
+                            : "block text-zinc-400"
+                    }
+                  >
+                    {line}
+                  </span>
+                ))}
+              </pre>
+            </div>
+          )}
           <div className="flex gap-2">
             <button
               onClick={() => onResume("allow", undefined, pendingApproval.id)}

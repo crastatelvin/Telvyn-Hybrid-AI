@@ -1095,6 +1095,22 @@ class TestAgentAPI:
         assert executed.status_code == 200, executed.text
         assert executed.json()["status"] == "waiting_approval"
 
+        waiting_detail = (
+            await client.get(
+                f"/api/v1/agents/runs/{run_id}?workspace_id={workspace_id}",
+                headers=auth_headers,
+            )
+        ).json()
+        pending_steps = [
+            step
+            for step in waiting_detail["steps"]
+            if step["kind"] == "tool" and step["status"] == "pending"
+        ]
+        assert pending_steps
+        diff_preview = pending_steps[0]["output"]["preview"]
+        assert diff_preview["kind"] == "file_write"
+        assert "+hello" in diff_preview["diff"]
+
         approvals = (
             await client.get(
                 f"/api/v1/agents/runs/{run_id}/approvals?workspace_id={workspace_id}",
