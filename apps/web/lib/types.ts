@@ -286,6 +286,7 @@ export type AgentApproval = {
   tool_args: Record<string, unknown> | null;
   created_at: string;
   decided_at: string | null;
+  expires_at: string | null;
 };
 
 export type AgentToolInvocation = {

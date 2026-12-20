@@ -207,6 +207,7 @@ class ToolRegistry:
         except Exception as exc:
             raise ToolError(f"Invalid arguments: {exc}", "INVALID_ARGS") from exc
 
+        resolved_settings = settings or get_settings()
         if tool.approval_required(validated_args) and approved_approval_id is None:
             approval = AgentApproval(
                 org_id=run.org_id,
@@ -215,12 +216,13 @@ class ToolRegistry:
                 tool_name=tool_name,
                 tool_args=validated_args,
                 action="pending",
+                expires_at=utcnow()
+                + timedelta(minutes=resolved_settings.agent_approval_ttl_minutes),
             )
             session.add(approval)
             await session.flush()
             raise ToolApprovalRequired(tool_name, validated_args, approval.id)
 
-        resolved_settings = settings or get_settings()
         started = utcnow()
         try:
             result = await tool.execute(

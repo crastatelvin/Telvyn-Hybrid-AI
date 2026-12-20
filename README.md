@@ -33,8 +33,7 @@ of intelligence into one place:
   expanded multi-hop, and injected into chat as Graph RAG context, with an
   explorer to inspect what was stored.
 - **Guarded autonomous agents** — durable runs with a Postgres checkpointer,
-  lease-fenced async execution with retries and stale-run recovery, per-run
-  budgets, human approval gates, replay, cron schedules, explicit
+  lease-fenced async execution with retries and stale-run recovery, per-run budgets with per-model pricing, human approval gates with expiry and high-risk role separation, replay, cron schedules, explicit
   consent-gated memory with delete controls, conversation history and
   summaries, live SSE progress, and a run inspector for every step and tool
   call.

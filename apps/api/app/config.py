@@ -115,6 +115,11 @@ class Settings(BaseSettings):
     agent_output_cost_per_million_usd: float = Field(
         0.0, ge=0, alias="TELVYN_AGENT_OUTPUT_COST_PER_MILLION_USD"
     )
+    # Optional per-model pricing in USD per million tokens, keyed by
+    # "provider/model" or bare model id. Falls back to the flat rates above.
+    agent_model_pricing: dict[str, dict[str, float]] = Field(
+        default_factory=dict, alias="TELVYN_AGENT_MODEL_PRICING"
+    )
     agent_tool_timeout_seconds: float = Field(30.0, gt=0, alias="TELVYN_AGENT_TOOL_TIMEOUT_SECONDS")
     agent_web_fetch_max_bytes: int = Field(1_000_000, gt=0, alias="TELVYN_AGENT_WEB_FETCH_MAX_BYTES")
     # Comma-separated host allowlist for the generic ``http_request`` agent
@@ -128,6 +133,9 @@ class Settings(BaseSettings):
     # recovered by the worker's recovery scan.
     agent_async_execution: bool = Field(False, alias="TELVYN_AGENT_ASYNC_EXECUTION")
     agent_rate_limit_per_5m: int = Field(30, alias="TELVYN_AGENT_RATE_LIMIT_PER_5M")
+    agent_approval_ttl_minutes: int = Field(
+        1440, ge=1, alias="TELVYN_AGENT_APPROVAL_TTL_MINUTES"
+    )
     agent_lease_ttl_seconds: int = Field(120, ge=10, alias="TELVYN_AGENT_LEASE_TTL_SECONDS")
     agent_max_attempts: int = Field(3, ge=1, le=10, alias="TELVYN_AGENT_MAX_ATTEMPTS")
     agent_retry_backoff_seconds: int = Field(

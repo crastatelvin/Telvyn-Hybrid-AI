@@ -906,6 +906,90 @@ class TestAgentAPI:
             for step in detail["steps"]
         )
 
+    async def test_high_risk_approval_role_separation_and_expiry(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        member_headers: dict,
+        workspace_id: str,
+        application,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        from datetime import timedelta
+
+        from app.db import utcnow
+        from app.services.agents.models import AgentApproval
+        from app.services.providers.base import CompletionResult, ToolCall
+
+        class _CodeProvider:
+            supports_tools = True
+
+            async def complete_with_tools(
+                self, messages, tools, model, *, max_tokens, temperature
+            ):
+                return CompletionResult(
+                    content="",
+                    tool_calls=[
+                        ToolCall(id="call_code", name="execute_code", arguments={"code": "print(1)"})
+                    ],
+                )
+
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider",
+            lambda *a, **k: _CodeProvider(),
+        )
+        create = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={"agent_type": "general", "goal": "Run code"},
+            headers=auth_headers,
+        )
+        run_id = create.json()["id"]
+        executed = await client.post(
+            f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert executed.status_code == 200, executed.text
+        assert executed.json()["status"] == "waiting_approval"
+
+        approvals = (
+            await client.get(
+                f"/api/v1/agents/runs/{run_id}/approvals?workspace_id={workspace_id}",
+                headers=auth_headers,
+            )
+        ).json()
+        pending = next(row for row in approvals if row["action"] == "pending")
+        assert pending["expires_at"] is not None
+        approval_id = pending["id"]
+
+        # execute_code is high risk: a member cannot decide it.
+        denied = await client.post(
+            f"/api/v1/agents/approvals/{approval_id}/decide?workspace_id={workspace_id}",
+            json={"action": "allow"},
+            headers=member_headers,
+        )
+        assert denied.status_code == 403, denied.text
+
+        # Expire the approval, then an owner "allow" is finalized as a deny.
+        async with application.state.sessionmaker() as session:
+            approval = await session.get(AgentApproval, uuid.UUID(approval_id))
+            approval.expires_at = utcnow() - timedelta(seconds=1)
+            await session.commit()
+
+        decided = await client.post(
+            f"/api/v1/agents/approvals/{approval_id}/decide?workspace_id={workspace_id}",
+            json={"action": "allow"},
+            headers=auth_headers,
+        )
+        assert decided.status_code == 200, decided.text
+        assert decided.json()["action"] == "deny"
+        assert decided.json()["reason"] == "Approval expired"
+
+        detail = await client.get(
+            f"/api/v1/agents/runs/{run_id}?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert detail.json()["status"] == "rejected"
+
     async def test_provider_without_tool_support_fails_cleanly(
         self,
         client: httpx.AsyncClient,
@@ -1756,6 +1840,32 @@ class TestAgentStateMachine:
             state.status = "completed"
 
         assert state.status == "completed"
+
+    async def test_model_pricing_selection_and_fallback(self, settings):
+        from app.services.agents.state_machine import _cost_for_usage
+
+        settings.agent_input_cost_per_million_usd = 1.0
+        settings.agent_output_cost_per_million_usd = 2.0
+        settings.agent_model_pricing = {
+            "openai/gpt-4o-mini": {"input": 0.15, "output": 0.6},
+            "llama3": {"input": 0.0},
+        }
+
+        # Exact provider/model match.
+        assert _cost_for_usage(
+            settings, 1_000_000, 0, provider="openai", model="gpt-4o-mini"
+        ) == pytest.approx(0.15)
+        assert _cost_for_usage(
+            settings, 0, 1_000_000, provider="openai", model="gpt-4o-mini"
+        ) == pytest.approx(0.6)
+        # Bare model match; a missing output price falls back to the flat rate.
+        assert _cost_for_usage(
+            settings, 0, 1_000_000, provider="ollama", model="llama3"
+        ) == pytest.approx(2.0)
+        # Unknown models use the flat fallback.
+        assert _cost_for_usage(
+            settings, 1_000_000, 1_000_000, provider="other", model="unknown"
+        ) == pytest.approx(3.0)
 
 
     async def test_build_agent_adapter_uses_run_workspace(

@@ -116,6 +116,7 @@ class AgentApprovalOut(BaseModel):
     tool_args: dict[str, Any] | None
     created_at: datetime
     decided_at: datetime | None
+    expires_at: datetime | None
 
 
 class AgentToolCreate(BaseModel):

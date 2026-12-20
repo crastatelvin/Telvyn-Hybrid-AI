@@ -33,12 +33,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.db import get_session_factory, utcnow
-from app.errors import ConflictError
+from app.errors import ConflictError, ForbiddenError
 from app.models import Conversation, Message, User
 from app.services.agents.leases import (
     LeaseLostError,
     acquire_resume_lease,
     add_system_step,
+    as_utc,
     assert_lease_owned,
     is_retryable_error,
     renew_lease,
@@ -560,24 +561,62 @@ def _build_llm_messages(state: AgentState) -> list[dict[str, Any]]:
     return messages
 
 
-def _cost_for_usage(
-    settings: Settings, input_tokens: int, output_tokens: int
-) -> float:
-    """Cost for one call from configured flat per-million pricing."""
+def _pricing_for(
+    settings: Settings, provider: str | None, model: str | None
+) -> tuple[float, float]:
+    """Input/output USD per million tokens for a provider/model pair.
+
+    ``TELVYN_AGENT_MODEL_PRICING`` may key entries by ``provider/model`` or by
+    bare model id; unset fields fall back to the flat configured rates.
+    """
+    default_input = settings.agent_input_cost_per_million_usd
+    default_output = settings.agent_output_cost_per_million_usd
+    pricing = settings.agent_model_pricing or {}
+    entry = None
+    if provider and model:
+        entry = pricing.get(f"{provider}/{model}")
+    if entry is None and model:
+        entry = pricing.get(model)
+    if entry is None:
+        return default_input, default_output
     return (
-        (input_tokens / 1_000_000) * settings.agent_input_cost_per_million_usd
-        + (output_tokens / 1_000_000) * settings.agent_output_cost_per_million_usd
+        float(entry.get("input", default_input)),
+        float(entry.get("output", default_output)),
     )
 
 
-def _track_usage(state: AgentState, result: CompletionResult, settings: Settings) -> tuple[int, float]:
+def _cost_for_usage(
+    settings: Settings,
+    input_tokens: int,
+    output_tokens: int,
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+) -> float:
+    """Cost for one call from per-model pricing (or the flat fallback)."""
+    input_price, output_price = _pricing_for(settings, provider, model)
+    return (input_tokens / 1_000_000) * input_price + (
+        output_tokens / 1_000_000
+    ) * output_price
+
+
+def _track_usage(
+    state: AgentState,
+    result: CompletionResult,
+    settings: Settings,
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+) -> tuple[int, float]:
     """Accumulate run usage and return the (tokens, cost) delta for this call."""
     if result.usage is None:
         return 0, 0.0
     input_tokens = result.usage.input_tokens or 0
     output_tokens = result.usage.output_tokens or 0
     tokens = input_tokens + output_tokens
-    cost = _cost_for_usage(settings, input_tokens, output_tokens)
+    cost = _cost_for_usage(
+        settings, input_tokens, output_tokens, provider=provider, model=model
+    )
     state.tokens_used += tokens
     state.cost_usd += cost
     return tokens, cost
@@ -682,6 +721,7 @@ async def _execute_tool_call(
             tool_name=tool_call.name,
             tool_args=validated_args,
             action="pending",
+            expires_at=utcnow() + timedelta(minutes=settings.agent_approval_ttl_minutes),
         )
         session.add(approval)
         await session.flush()
@@ -1017,7 +1057,9 @@ async def _run_agent_loop(
                 state.error = f"Provider error: {exc}"
                 break
 
-            tokens, cost = _track_usage(state, result, settings)
+            tokens, cost = _track_usage(
+                state, result, settings, provider=provider_name, model=model_name
+            )
             llm_step.status = "completed"
             llm_step.tokens_used = tokens
             llm_step.cost_usd = cost
@@ -1230,6 +1272,18 @@ def _clear_pending_approval(state: AgentState) -> None:
     state.pending_remaining_tool_calls = []
 
 
+def _require_approval_role(user_roles: list[str], tool_name: str | None) -> None:
+    """High/critical-risk approvals are limited to owners and admins.
+
+    Unknown tools (custom/MCP rows without a registry executor) are treated as
+    high risk so a member cannot self-approve an opaque tool.
+    """
+    tool = tool_registry.get(tool_name or "")
+    risk = getattr(tool, "risk", "high") if tool is not None else "high"
+    if risk in {"high", "critical"} and not (set(user_roles) & {"owner", "admin"}):
+        raise ForbiddenError("Only an owner or admin can decide this approval.")
+
+
 async def resume_agent_run(
     session: AsyncSession,
     run: AgentRun,
@@ -1287,6 +1341,16 @@ async def resume_agent_run(
         ).scalars().first()
         if approval is None:
             raise ConflictError("No pending approval found for this run.")
+
+        expired = (
+            approval.expires_at is not None and as_utc(approval.expires_at) <= utcnow()
+        )
+        if expired:
+            # Expiry wins over the requested action: finalize as denied.
+            approval_action = "deny"
+            approval_reason = "Approval expired"
+        else:
+            _require_approval_role(user_roles, approval.tool_name)
 
         approval.action = approval_action
         approval.reason = approval_reason

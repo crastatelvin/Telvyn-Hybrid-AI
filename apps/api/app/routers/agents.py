@@ -573,7 +573,11 @@ async def resume_run(
         actor_id=context.user.id,
         target_type="agent_run",
         target_id=str(run.id),
-        meta={"action": payload.action, "reason": payload.reason},
+        meta={
+            "action": run.approval_action or payload.action,
+            "requested": payload.action,
+            "reason": run.approval_reason or payload.reason,
+        },
     )
     await db.commit()
     return run
@@ -761,7 +765,12 @@ async def decide_approval(
         actor_id=context.user.id,
         target_type="agent_approval",
         target_id=str(approval.id),
-        meta={"action": payload.action, "tool": approval.tool_name, "run_id": str(run.id)},
+        meta={
+            "action": approval.action,
+            "requested": payload.action,
+            "tool": approval.tool_name,
+            "run_id": str(run.id),
+        },
     )
     await db.commit()
     return approval

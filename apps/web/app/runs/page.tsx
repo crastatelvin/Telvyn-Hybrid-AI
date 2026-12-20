@@ -1037,6 +1037,11 @@ function RunDetail({
           <p className="text-sm mb-2">
             Tool: <strong>{pendingApproval.tool_name}</strong>
           </p>
+          {pendingApproval.expires_at && (
+            <p className="mb-2 text-xs text-amber-200/80">
+              Expires {formatTime(pendingApproval.expires_at)}
+            </p>
+          )}
           <div className="mb-3 rounded bg-black/20 p-2 font-mono text-xs text-amber-100">
             {preview(pendingApproval.tool_args)}
           </div>
