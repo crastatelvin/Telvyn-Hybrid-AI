@@ -133,6 +133,7 @@ class AgentToolCreate(BaseModel):
     allowed_roles: list[str] = Field(default_factory=list)
     allowed_workspaces: list[uuid.UUID] | None = None
     config_schema: dict[str, Any] | None = None
+    config: dict[str, Any] | None = None
     enabled: bool = True
 
 
@@ -144,6 +145,7 @@ class AgentToolUpdate(BaseModel):
     allowed_roles: list[str] | None = None
     allowed_workspaces: list[uuid.UUID] | None = None
     config_schema: dict[str, Any] | None = None
+    config: dict[str, Any] | None = None
     enabled: bool | None = None
 
 
@@ -161,6 +163,7 @@ class AgentToolOut(BaseModel):
     allowed_roles: list[str]
     allowed_workspaces: list[uuid.UUID] | None
     config_schema: dict[str, Any] | None
+    config: dict[str, Any] | None
     enabled: bool
     created_by: uuid.UUID | None
     created_at: datetime

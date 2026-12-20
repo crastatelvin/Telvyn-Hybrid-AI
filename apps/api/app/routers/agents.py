@@ -70,7 +70,7 @@ from app.services.agents.state_machine import (
     resume_agent_run,
     run_agent_step,
 )
-from app.services.agents.tools import tool_registry
+from app.services.agents.tools import ToolError, tool_registry, validate_custom_tool_config
 from app.services.audit import record_audit as audit_event
 
 logger = logging.getLogger(__name__)
@@ -80,6 +80,13 @@ router = APIRouter(prefix="/agents", tags=["agents"])
 
 def _require_writer(context: ContextDep) -> None:
     context.require_role("owner", "admin", "member")
+
+
+def _validated_tool_config(kind: str, config: dict[str, Any] | None) -> dict[str, Any] | None:
+    try:
+        return validate_custom_tool_config(kind, config)
+    except ToolError as exc:
+        raise HTTPException(status_code=400, detail=exc.message) from exc
 
 
 async def _enforce_rate_limit(
@@ -889,6 +896,7 @@ async def create_tool(
         allowed_roles=payload.allowed_roles,
         allowed_workspaces=payload.allowed_workspaces,
         config_schema=payload.config_schema,
+        config=_validated_tool_config(payload.kind, payload.config),
         enabled=payload.enabled,
         created_by=context.user.id,
     )
@@ -929,6 +937,8 @@ async def update_tool(
         raise HTTPException(status_code=404, detail="Tool not found")
 
     update_data = payload.model_dump(exclude_unset=True)
+    if "config" in update_data:
+        update_data["config"] = _validated_tool_config(tool.kind, update_data["config"])
     for field, value in update_data.items():
         setattr(tool, field, value)
 

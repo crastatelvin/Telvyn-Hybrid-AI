@@ -317,9 +317,11 @@ class TestAgentTools:
                 return {}
 
         slow = _SlowTool()
-        monkeypatch.setattr(
-            tool_registry, "get", lambda name: slow if name == "slow_test_tool" else None
-        )
+
+        async def _resolve(session, org_id, name):
+            return slow if name == "slow_test_tool" else None
+
+        monkeypatch.setattr(tool_registry, "resolve", _resolve)
         settings.agent_tool_timeout_seconds = 0.05
         run = MagicMock(spec=AgentRun)
         run.org_id = uuid.uuid4()
@@ -416,9 +418,11 @@ class TestAgentTools:
                 return {"echo": args.get("value")}
 
         echo = _EchoTool()
-        monkeypatch.setattr(
-            tool_registry, "get", lambda name: echo if name == echo.name else None
-        )
+
+        async def _resolve(session, org_id, name):
+            return echo if name == echo.name else None
+
+        monkeypatch.setattr(tool_registry, "resolve", _resolve)
         run = MagicMock(spec=AgentRun)
         run.org_id = uuid.uuid4()
         run.user_id = None
@@ -443,6 +447,118 @@ class TestAgentTools:
         assert span.attributes["agent.tool.name"] == "echo_test_tool"
         assert span.attributes["agent.tool.status"] == "ok"
         assert span.ended is True
+
+    def test_custom_tool_config_validation(self):
+        from app.services.agents.tools import validate_custom_tool_config
+
+        config = validate_custom_tool_config(
+            "custom",
+            {
+                "url": "https://api.example.com/x",
+                "method": "post",
+                "query": ["q"],
+                "headers": {"X-A": "1"},
+                "secret_headers": {"Authorization": "Bearer {tok}"},
+            },
+        )
+        assert config["method"] == "POST"
+        assert config["query"] == ["q"]
+        assert config["headers"] == {"X-A": "1"}
+        assert config["secret_headers"] == {"Authorization": "Bearer {tok}"}
+
+        with pytest.raises(ToolError):
+            validate_custom_tool_config("custom", None)
+        with pytest.raises(ToolError):
+            validate_custom_tool_config("custom", {"method": "GET"})
+        with pytest.raises(ToolError):
+            validate_custom_tool_config("custom", {"url": "https://x.test", "method": "TRACE"})
+        with pytest.raises(ToolError):
+            validate_custom_tool_config(
+                "custom", {"url": "https://x.test", "headers": {"Cookie": "x"}}
+            )
+        assert validate_custom_tool_config("builtin", {"anything": 1}) == {"anything": 1}
+
+    async def test_database_http_tool_executes_template_secret_and_body(
+        self, settings, monkeypatch
+    ):
+        import json
+
+        import httpx
+
+        from app.services.agents.models import AgentTool
+        from app.services.agents.tools import DatabaseHttpTool
+
+        settings.agent_tool_secrets = {"demo_token": "s3cret"}
+        captured: dict = {}
+
+        def handler(request):
+            captured["method"] = request.method
+            captured["path"] = request.url.path
+            captured["raw_path"] = request.url.raw_path
+            captured["query"] = dict(request.url.params)
+            captured["auth"] = request.headers.get("authorization")
+            captured["version"] = request.headers.get("x-version")
+            captured["body"] = request.content
+            return httpx.Response(
+                200, json={"ok": True}, headers={"content-type": "application/json"}
+            )
+
+        self._mock_http_egress(monkeypatch, settings, handler)
+        row = AgentTool(
+            org_id=uuid.uuid4(),
+            name="demo_tool",
+            label="Demo",
+            description="Demo custom tool",
+            kind="custom",
+            risk="medium",
+            requires_approval=False,
+            allowed_roles=["owner", "member"],
+            config={
+                "url": "https://api.example.com/items/{item_id}",
+                "method": "POST",
+                "query": ["q"],
+                "headers": {"X-Version": "1"},
+                "secret_headers": {"Authorization": "Bearer {demo_token}"},
+            },
+            config_schema={"type": "object"},
+            enabled=True,
+        )
+        tool = DatabaseHttpTool(row)
+        assert tool.approval_required({}) is True
+        args = tool.validate_args({"item_id": "a b", "q": "find me", "payload": "x"})
+        result = await tool.execute(None, None, None, args, None, settings)
+        assert result["json"] == {"ok": True}
+        assert captured["method"] == "POST"
+        assert captured["path"] == "/items/a b"
+        assert captured["raw_path"].split(b"?")[0] == b"/items/a%20b"
+        assert captured["query"] == {"q": "find me"}
+        assert captured["auth"] == "Bearer s3cret"
+        assert captured["version"] == "1"
+        assert json.loads(captured["body"]) == {"payload": "x"}
+
+    async def test_database_http_tool_missing_secret(self, settings):
+        from app.services.agents.models import AgentTool
+        from app.services.agents.tools import DatabaseHttpTool
+
+        settings.agent_http_allowed_domains = "api.example.com"
+        settings.agent_tool_secrets = {}
+        row = AgentTool(
+            org_id=uuid.uuid4(),
+            name="secret_tool",
+            label="Secret",
+            description="Needs a secret",
+            kind="custom",
+            config={
+                "url": "https://api.example.com/x",
+                "method": "GET",
+                "secret_headers": {"Authorization": "Bearer {missing_token}"},
+            },
+            enabled=True,
+        )
+        tool = DatabaseHttpTool(row)
+        with pytest.raises(ToolError) as excinfo:
+            await tool.execute(None, None, None, tool.validate_args({}), None, settings)
+        assert excinfo.value.code == "SECRET_NOT_CONFIGURED"
 
     async def test_graph_query_validation(self):
         from app.services.agents.tools import GraphQueryTool
@@ -1559,6 +1675,175 @@ class TestAgentAPI:
             assert executed.json()["status"] == "completed"
         finally:
             settings.agent_max_concurrent_runs_per_org = 0
+
+    async def test_custom_http_tool_registration_and_availability(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+    ):
+        payload = {
+            "name": "demo_http_tool",
+            "label": "Demo HTTP",
+            "description": "Calls an allowlisted API",
+            "kind": "custom",
+            "risk": "medium",
+            "config": {
+                "url": "https://api.example.com/v1/{item_id}",
+                "method": "GET",
+                "query": ["q"],
+            },
+            "config_schema": {
+                "type": "object",
+                "properties": {"item_id": {"type": "string"}, "q": {"type": "string"}},
+            },
+        }
+        created = await client.post(
+            "/api/v1/agents/tools", json=payload, headers=auth_headers
+        )
+        assert created.status_code == 201, created.text
+        tool_id = created.json()["id"]
+        assert created.json()["config"]["method"] == "GET"
+
+        available = await client.get(
+            f"/api/v1/agents/tools/available?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert available.status_code == 200, available.text
+        assert "demo_http_tool" in {row["name"] for row in available.json()}
+
+        invalid = await client.post(
+            "/api/v1/agents/tools",
+            json={**payload, "name": "bad_http_tool", "config": {"method": "GET"}},
+            headers=auth_headers,
+        )
+        assert invalid.status_code == 400
+        assert "url" in invalid.text
+
+        disabled = await client.patch(
+            f"/api/v1/agents/tools/{tool_id}",
+            json={"enabled": False},
+            headers=auth_headers,
+        )
+        assert disabled.status_code == 200, disabled.text
+        available = await client.get(
+            f"/api/v1/agents/tools/available?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert "demo_http_tool" not in {row["name"] for row in available.json()}
+
+    async def test_run_executes_custom_http_tool(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        application,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        import httpx
+
+        from app.services.providers.base import CompletionResult, ToolCall
+
+        settings = application.state.settings
+        settings.agent_http_allowed_domains = "api.example.com"
+        settings.agent_tool_secrets = {"demo_token": "s3cret"}
+
+        async def _resolve(host, port):
+            return ["93.184.216.34"]
+
+        monkeypatch.setattr("app.services.egress.resolve_addresses", _resolve)
+        requests: list = []
+
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(
+                200, json={"answer": 42}, headers={"content-type": "application/json"}
+            )
+
+        def _build_client(**kwargs):
+            del kwargs
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=5.0)
+
+        monkeypatch.setattr("app.services.egress.build_client", _build_client)
+        created_tool = await client.post(
+            "/api/v1/agents/tools",
+            json={
+                "name": "demo_http_tool",
+                "label": "Demo HTTP",
+                "description": "Calls an allowlisted API",
+                "kind": "custom",
+                "risk": "medium",
+                "config": {
+                    "url": "https://api.example.com/v1/{item_id}",
+                    "method": "GET",
+                    "query": ["q"],
+                    "secret_headers": {"Authorization": "Bearer {demo_token}"},
+                },
+                "config_schema": {
+                    "type": "object",
+                    "properties": {
+                        "item_id": {"type": "string"},
+                        "q": {"type": "string"},
+                    },
+                    "required": ["item_id"],
+                },
+            },
+            headers=auth_headers,
+        )
+        assert created_tool.status_code == 201, created_tool.text
+
+        turns = {"n": 0}
+
+        class _Provider:
+            supports_tools = True
+
+            async def complete_with_tools(
+                self, messages, tools, model, *, max_tokens, temperature
+            ):
+                turns["n"] += 1
+                if turns["n"] == 1:
+                    assert "demo_http_tool" in {
+                        schema["function"]["name"] for schema in tools
+                    }
+                    return CompletionResult(
+                        content="",
+                        tool_calls=[
+                            ToolCall(
+                                id="call_1",
+                                name="demo_http_tool",
+                                arguments={"item_id": "42", "q": "find"},
+                            )
+                        ],
+                    )
+                return CompletionResult(content="Final.", tool_calls=[])
+
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider",
+            lambda *a, **k: _Provider(),
+        )
+        create = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={"agent_type": "general", "goal": "Use the custom tool"},
+            headers=auth_headers,
+        )
+        run_id = create.json()["id"]
+        executed = await client.post(
+            f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert executed.status_code == 200, executed.text
+        assert executed.json()["status"] == "completed"
+        assert requests, "custom tool did not perform its HTTP request"
+        assert requests[0].url.path == "/v1/42"
+        assert dict(requests[0].url.params) == {"q": "find"}
+        assert requests[0].headers["authorization"] == "Bearer s3cret"
+
+        invocations = await client.get(
+            f"/api/v1/agents/runs/{run_id}/invocations?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert invocations.status_code == 200, invocations.text
+        assert any(row["tool_name"] == "demo_http_tool" for row in invocations.json())
 
     async def test_viewer_cannot_create_or_execute_runs(
         self,

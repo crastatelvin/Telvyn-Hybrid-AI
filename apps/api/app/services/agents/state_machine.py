@@ -803,7 +803,7 @@ async def _execute_tool_call(
     Raises ``ToolApprovalRequired`` when the tool needs human sign-off and no
     approval has been granted yet.
     """
-    tool = tool_registry.get(tool_call.name)
+    tool = await tool_registry.resolve(session, run.org_id, tool_call.name)
     if tool is None:
         content = f"Tool '{tool_call.name}' is not available."
         step.status = "failed"

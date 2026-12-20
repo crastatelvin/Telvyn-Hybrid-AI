@@ -213,6 +213,10 @@ class AgentTool(Base):
     allowed_roles: Mapped[list[str]] = mapped_column(JSON, default=list)  # e.g., ["admin","member"]
     allowed_workspaces: Mapped[list[uuid.UUID] | None] = mapped_column(JSON, nullable=True)  # null = all
     config_schema: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    # Executor configuration for custom HTTP tools (endpoint, method, header
+    # templates). Secret values are never stored here; header templates
+    # reference names in TELVYN_AGENT_TOOL_SECRETS.
+    config: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     enabled: Mapped[bool] = mapped_column(default=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True

@@ -18,11 +18,12 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import re
 import uuid
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 from opentelemetry import trace
 from sqlalchemy import select
@@ -45,6 +46,7 @@ from app.services.agents.models import (
     AgentRun,
     AgentSchedule,
     AgentStep,
+    AgentTool,
     AgentToolInvocation,
 )
 from app.services.agents.sandbox import run_python_code
@@ -151,16 +153,61 @@ class ToolRegistry:
     ) -> list[BaseTool]:
         """List executable tools available to the acting user/workspace.
 
-        DB-registered tool rows describe external/custom tools, but this
-        deployment ships no custom-tool executor. They are deliberately not
-        advertised to the model so it cannot call a tool that cannot run.
+        Built-ins come from this process's registry. Admin-registered custom
+        tools (``agent_tools`` rows with ``kind="custom"`` and a configured
+        HTTP executor) are wrapped and included when enabled, permitted for the
+        user's roles, and scoped to the workspace. MCP rows remain unadvertised
+        until an MCP executor exists.
         """
-        del session, org_id, user
-        return [
+        del user
+        available: list[BaseTool] = [
             tool
             for tool in self._tools.values()
             if self._check_permissions(tool, user_roles, workspace_id, None)
         ]
+        rows = list(
+            (
+                await session.execute(
+                    select(AgentTool).where(
+                        AgentTool.org_id == org_id,
+                        AgentTool.enabled.is_(True),
+                        AgentTool.kind == "custom",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for row in rows:
+            wrapped = DatabaseHttpTool(row)
+            if self._check_permissions(
+                wrapped, user_roles, workspace_id, wrapped.allowed_workspaces
+            ):
+                available.append(wrapped)
+        return available
+
+    async def resolve(
+        self,
+        session: AsyncSession,
+        org_id: uuid.UUID,
+        name: str,
+    ) -> BaseTool | None:
+        """Resolve a built-in tool or an enabled custom tool row by name."""
+        tool = self._tools.get(name)
+        if tool is not None:
+            return tool
+        row = (
+            await session.execute(
+                select(AgentTool).where(
+                    AgentTool.org_id == org_id,
+                    AgentTool.name == name,
+                    AgentTool.enabled.is_(True),
+                )
+            )
+        ).scalar_one_or_none()
+        if row is None or row.kind != "custom":
+            return None
+        return DatabaseHttpTool(row)
 
     @staticmethod
     def _check_permissions(
@@ -192,7 +239,7 @@ class ToolRegistry:
         approved_approval_id: uuid.UUID | None = None,
     ) -> dict[str, Any]:
         """Execute a tool with permission checks, approval gating, and audit logging."""
-        tool = self.get(tool_name)
+        tool = await self.resolve(session, run.org_id, tool_name)
         if tool is None:
             raise ToolError(f"Tool '{tool_name}' is not available.", "TOOL_NOT_FOUND")
         if not self._check_permissions(
@@ -634,14 +681,7 @@ class HttpRequestTool(BaseTool):
             name = str(raw_name).strip()
             if not name or not all(ch.isalnum() or ch == "-" for ch in name):
                 raise ToolError(f"Invalid header name: {raw_name!r}", "INVALID_ARGS")
-            if name.lower() in {
-                "host",
-                "content-length",
-                "transfer-encoding",
-                "connection",
-                "cookie",
-                "set-cookie",
-            }:
+            if name.lower() in _HTTP_DISALLOWED_HEADERS:
                 raise ToolError(f"Header '{name}' cannot be set by a tool", "INVALID_ARGS")
             value = str(raw_value)
             if "\r" in value or "\n" in value or len(value) > 2000:
@@ -683,9 +723,6 @@ class HttpRequestTool(BaseTool):
         settings: Settings | None = None,
     ) -> dict[str, Any]:
         del session, run, step, user
-        import httpx
-
-        from app.services.egress import build_client
 
         settings = settings or get_settings()
         allowed = _http_allowed_hosts(settings)
@@ -695,73 +732,94 @@ class HttpRequestTool(BaseTool):
                 "to a comma-separated host allowlist.",
                 "TOOL_DISABLED",
             )
+        return await _perform_http_request(
+            settings,
+            method=args["method"],
+            url=args["url"],
+            headers=dict(args["headers"]),
+            body=args["body"],
+            max_chars=args["max_chars"],
+            allowed=allowed,
+        )
 
-        method: str = args["method"]
-        url: str = args["url"]
-        headers: dict[str, str] = dict(args["headers"])
-        body: str | None = args["body"]
-        max_bytes = settings.agent_web_fetch_max_bytes
 
-        timeout = settings.agent_tool_timeout_seconds
-        async with build_client(allow_private=False, timeout=timeout) as client:
-            for _hop in range(_HTTP_MAX_REDIRECTS + 1):
-                await _validate_http_target(url, allowed)
-                try:
-                    async with client.stream(
-                        method,
-                        url,
-                        headers=headers,
-                        content=body.encode("utf-8") if body is not None else None,
-                    ) as response:
-                        status_code = response.status_code
-                        content_type = response.headers.get("content-type")
-                        location = response.headers.get("location")
-                        if status_code in _HTTP_REDIRECT_STATUSES and location:
-                            target = urljoin(url, location)
-                            if urlsplit(target).hostname != urlsplit(url).hostname:
-                                # Never forward credentials across hosts.
-                                headers = {}
-                            if status_code == 303 or (
-                                status_code in {301, 302} and method == "POST"
-                            ):
-                                method, body = "GET", None
-                            url = target
-                            continue
+async def _perform_http_request(
+    settings: Settings,
+    *,
+    method: str,
+    url: str,
+    headers: dict[str, str],
+    body: str | None,
+    max_chars: int,
+    allowed: list[str],
+) -> dict[str, Any]:
+    """Execute one allowlisted, DNS-pinned, capped HTTP request.
 
-                        data = bytearray()
-                        truncated = False
-                        async for chunk in response.aiter_bytes():
-                            remaining = max_bytes - len(data)
-                            if len(chunk) >= remaining:
-                                data.extend(chunk[:remaining])
-                                truncated = True
-                                break
-                            data.extend(chunk)
-                except httpx.HTTPError as exc:
-                    raise ToolError(
-                        f"HTTP request failed: {exc}", "HTTP_REQUEST_FAILED"
-                    ) from exc
-                break
-            else:
-                raise ToolError("Too many redirects", "TOO_MANY_REDIRECTS")
+    Redirects are re-validated per hop; headers (including credentials) are
+    dropped when a redirect leaves the current host.
+    """
+    import httpx
 
-        text = data.decode("utf-8", errors="replace")
-        clipped = text[: args["max_chars"]]
-        payload: dict[str, Any] = {
-            "method": method,
-            "url": url,
-            "status_code": status_code,
-            "content_type": content_type,
-            "body": clipped,
-            "truncated": truncated or len(text) > len(clipped),
-        }
-        if content_type and "json" in content_type.lower() and not payload["truncated"]:
+    from app.services.egress import build_client
+
+    max_bytes = settings.agent_web_fetch_max_bytes
+    timeout = settings.agent_tool_timeout_seconds
+    async with build_client(allow_private=False, timeout=timeout) as client:
+        for _hop in range(_HTTP_MAX_REDIRECTS + 1):
+            await _validate_http_target(url, allowed)
             try:
-                payload["json"] = json.loads(clipped)
-            except ValueError:
-                pass
-        return payload
+                async with client.stream(
+                    method,
+                    url,
+                    headers=headers,
+                    content=body.encode("utf-8") if body is not None else None,
+                ) as response:
+                    status_code = response.status_code
+                    content_type = response.headers.get("content-type")
+                    location = response.headers.get("location")
+                    if status_code in _HTTP_REDIRECT_STATUSES and location:
+                        target = urljoin(url, location)
+                        if urlsplit(target).hostname != urlsplit(url).hostname:
+                            # Never forward credentials across hosts.
+                            headers = {}
+                        if status_code == 303 or (
+                            status_code in {301, 302} and method == "POST"
+                        ):
+                            method, body = "GET", None
+                        url = target
+                        continue
 
+                    data = bytearray()
+                    truncated = False
+                    async for chunk in response.aiter_bytes():
+                        remaining = max_bytes - len(data)
+                        if len(chunk) >= remaining:
+                            data.extend(chunk[:remaining])
+                            truncated = True
+                            break
+                        data.extend(chunk)
+            except httpx.HTTPError as exc:
+                raise ToolError(f"HTTP request failed: {exc}", "HTTP_REQUEST_FAILED") from exc
+            break
+        else:
+            raise ToolError("Too many redirects", "TOO_MANY_REDIRECTS")
+
+    text = data.decode("utf-8", errors="replace")
+    clipped = text[:max_chars]
+    payload: dict[str, Any] = {
+        "method": method,
+        "url": url,
+        "status_code": status_code,
+        "content_type": content_type,
+        "body": clipped,
+        "truncated": truncated or len(text) > len(clipped),
+    }
+    if content_type and "json" in content_type.lower() and not payload["truncated"]:
+        try:
+            payload["json"] = json.loads(clipped)
+        except ValueError:
+            pass
+    return payload
 
 def _http_allowed_hosts(settings: Settings) -> list[str]:
     raw = settings.agent_http_allowed_domains or ""
@@ -798,6 +856,203 @@ async def _validate_http_target(url: str, allowed: list[str]) -> None:
 
 _HTTP_MAX_REDIRECTS = 3
 _HTTP_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+_HTTP_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+_HTTP_DISALLOWED_HEADERS = {
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "cookie",
+    "set-cookie",
+}
+_TEMPLATE_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _header_name(name: str) -> str:
+    name = str(name or "").strip()
+    if not name or not all(ch.isalnum() or ch == "-" for ch in name):
+        raise ToolError(f"Invalid header name: {name!r}", "INVALID_ARGS")
+    if name.lower() in _HTTP_DISALLOWED_HEADERS:
+        raise ToolError(f"Header '{name}' cannot be set by a tool", "INVALID_ARGS")
+    return name
+
+
+def _static_headers(raw: Any) -> dict[str, str]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ToolError("headers must be an object of string values", "INVALID_ARGS")
+    headers: dict[str, str] = {}
+    for name, value in raw.items():
+        key = _header_name(str(name))
+        text = str(value)
+        if "\r" in text or "\n" in text or len(text) > 2000:
+            raise ToolError(f"Invalid value for header '{key}'", "INVALID_ARGS")
+        headers[key] = text
+    return headers
+
+
+def _render_template(template: str, values: dict[str, Any], *, quote_values: bool) -> str:
+    """Substitute ``{name}`` placeholders, consuming each value once."""
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name not in values:
+            raise ToolError(
+                f"Missing argument '{name}' required by the endpoint template.",
+                "INVALID_ARGS",
+            )
+        value = str(values.pop(name))
+        return quote(value, safe="") if quote_values else value
+
+    return _TEMPLATE_RE.sub(replace, template)
+
+
+def _render_secret(template: str, secrets: dict[str, str]) -> str:
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name not in secrets:
+            raise ToolError(
+                f"Secret '{name}' is not configured for this tool.",
+                "SECRET_NOT_CONFIGURED",
+            )
+        return secrets[name]
+
+    return _TEMPLATE_RE.sub(replace, template)
+
+
+def validate_custom_tool_config(
+    kind: str, config: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Validate and normalize an ``AgentTool.config`` payload for its kind.
+
+    ``custom`` tools must configure an absolute URL; everything else is
+    optional. Secret values are rejected implicitly: header templates may only
+    reference secret names, never carry values into the database.
+    """
+    if config is None:
+        if kind == "custom":
+            raise ToolError(
+                "Custom tools require a config object with at least a url.",
+                "TOOL_MISCONFIGURED",
+            )
+        return None
+    if not isinstance(config, dict):
+        raise ToolError("config must be a JSON object", "TOOL_MISCONFIGURED")
+    if kind != "custom":
+        return config
+
+    url = str(config.get("url") or "").strip()
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ToolError(
+            "Custom tool config.url must be an absolute http(s) URL.",
+            "TOOL_MISCONFIGURED",
+        )
+    method = str(config.get("method", "GET")).upper()
+    if method not in _HTTP_METHODS:
+        raise ToolError(f"Unsupported HTTP method: {method}", "TOOL_MISCONFIGURED")
+    query = config.get("query") or []
+    if not isinstance(query, list) or any(not isinstance(item, str) for item in query):
+        raise ToolError("config.query must be a list of argument names", "TOOL_MISCONFIGURED")
+    secret_headers = config.get("secret_headers") or {}
+    if not isinstance(secret_headers, dict):
+        raise ToolError("config.secret_headers must be an object", "TOOL_MISCONFIGURED")
+    normalized_secrets = {}
+    for name, template in secret_headers.items():
+        normalized_secrets[_header_name(str(name))] = str(template)
+    return {
+        "url": url,
+        "method": method,
+        "query": [str(item) for item in query],
+        "headers": _static_headers(config.get("headers") or {}),
+        "secret_headers": normalized_secrets,
+    }
+
+
+class DatabaseHttpTool(BaseTool):
+    """An ``agent_tools`` row (kind=custom) executed as an HTTP request.
+
+    The row's config names an endpoint template, method, static headers, query
+    arguments, and secret-header templates. Arguments fill ``{name}`` URL
+    placeholders first, then configured query parameters, and the remainder is
+    sent as a JSON body for methods that allow one. Secret values come from
+    ``TELVYN_AGENT_TOOL_SECRETS`` and are never persisted in the row.
+    """
+
+    def __init__(self, row: AgentTool) -> None:
+        self.row = row
+        config = row.config if isinstance(row.config, dict) else {}
+        self.config = config
+        self.name = row.name
+        self.description = row.description or row.label or row.name
+        self.risk = row.risk or "medium"
+        self.requires_approval = bool(row.requires_approval)
+        self.allowed_roles = set(row.allowed_roles) if row.allowed_roles else None
+        self.allowed_workspaces = row.allowed_workspaces
+        self.config_schema = row.config_schema
+        method = str(config.get("method", "GET")).upper()
+        self.method = method if method in _HTTP_METHODS else "GET"
+
+    def approval_required(self, args: dict[str, Any]) -> bool:
+        del args
+        return self.requires_approval or self.method not in {"GET", "HEAD", "OPTIONS"}
+
+    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(args, dict):
+            raise ToolError("Tool arguments must be a JSON object", "INVALID_ARGS")
+        if not self.config.get("url"):
+            raise ToolError(
+                "This custom tool has no endpoint URL configured.", "TOOL_MISCONFIGURED"
+            )
+        return args
+
+    async def execute(
+        self,
+        session: AsyncSession,
+        run: AgentRun,
+        step: AgentStep,
+        args: dict[str, Any],
+        user: User | None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        del session, run, step, user
+        settings = settings or get_settings()
+        allowed = _http_allowed_hosts(settings)
+        if not allowed:
+            raise ToolError(
+                "This custom tool cannot run: no HTTP host allowlist is configured.",
+                "TOOL_DISABLED",
+            )
+
+        remaining = dict(args or {})
+        url = _render_template(str(self.config["url"]), remaining, quote_values=True)
+        params = {
+            name: str(remaining.pop(name))
+            for name in (self.config.get("query") or [])
+            if name in remaining
+        }
+        if params:
+            url += ("&" if "?" in url else "?") + urlencode(params)
+
+        headers = _static_headers(self.config.get("headers") or {})
+        secrets = settings.agent_tool_secrets or {}
+        for name, template in (self.config.get("secret_headers") or {}).items():
+            headers[_header_name(str(name))] = _render_secret(str(template), secrets)
+
+        body = None
+        if self.method not in {"GET", "HEAD"} and remaining:
+            body = json.dumps(remaining, default=str)
+
+        return await _perform_http_request(
+            settings,
+            method=self.method,
+            url=url,
+            headers=headers,
+            body=body,
+            max_chars=20_000,
+            allowed=allowed,
+        )
 
 
 class GraphQueryTool(BaseTool):

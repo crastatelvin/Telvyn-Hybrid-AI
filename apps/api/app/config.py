@@ -141,6 +141,11 @@ class Settings(BaseSettings):
     # Comma-separated host allowlist for the generic ``http_request`` agent
     # tool. Empty disables the tool. Entries match the host or any subdomain.
     agent_http_allowed_domains: str = Field("", alias="TELVYN_AGENT_HTTP_ALLOWED_DOMAINS")
+    # Named secrets for custom HTTP tools, as a JSON object. Tool header
+    # templates reference these names; the DB never stores secret values.
+    agent_tool_secrets: dict[str, str] = Field(
+        default_factory=dict, alias="TELVYN_AGENT_TOOL_SECRETS"
+    )
     # When true, run/schedule execution is dispatched to the Arq worker and
     # /execute returns immediately; the caller polls GET /agents/runs/{id} or
     # follows the SSE event stream. Workers claim runs with a renewable lease
