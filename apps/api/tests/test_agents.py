@@ -370,6 +370,80 @@ class TestAgentTools:
             await task
         assert killed and killed[0] is not None
 
+    async def test_tool_execution_emits_span(self, settings, monkeypatch):
+        from app.services.agents import tools as tools_module
+        from app.services.agents.tools import BaseTool, tool_registry
+
+        class _Span:
+            def __init__(self, name):
+                self.name = name
+                self.attributes = {}
+                self.ended = False
+
+            def set_attribute(self, key, value):
+                self.attributes[key] = value
+
+            def record_exception(self, exc):
+                self.attributes["exception"] = str(exc)
+
+            def end(self):
+                self.ended = True
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.ended = True
+                return False
+
+        class _Tracer:
+            def __init__(self):
+                self.spans = []
+
+            def start_as_current_span(self, name):
+                span = _Span(name)
+                self.spans.append(span)
+                return span
+
+        tracer = _Tracer()
+        monkeypatch.setattr(tools_module.trace, "get_tracer", lambda name: tracer)
+
+        class _EchoTool(BaseTool):
+            name = "echo_test_tool"
+            description = "Echo the value"
+
+            async def execute(self, session, run, step, args, user, settings=None):
+                return {"echo": args.get("value")}
+
+        echo = _EchoTool()
+        monkeypatch.setattr(
+            tool_registry, "get", lambda name: echo if name == echo.name else None
+        )
+        run = MagicMock(spec=AgentRun)
+        run.org_id = uuid.uuid4()
+        run.user_id = None
+        step = MagicMock(spec=AgentStep)
+        step.id = uuid.uuid4()
+        session = MagicMock(spec=AsyncSession)
+
+        result = await tool_registry.execute_tool(
+            session,
+            run,
+            step,
+            "echo_test_tool",
+            {"value": "hi"},
+            None,
+            [],
+            None,
+            settings=settings,
+        )
+        assert result == {"echo": "hi"}
+        span = tracer.spans[0]
+        assert span.name == "agent.tool"
+        assert span.attributes["agent.tool.name"] == "echo_test_tool"
+        assert span.attributes["agent.tool.status"] == "ok"
+        assert span.ended is True
+
     async def test_graph_query_validation(self):
         from app.services.agents.tools import GraphQueryTool
 

@@ -24,6 +24,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
+from opentelemetry import trace
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -233,14 +234,21 @@ class ToolRegistry:
             getattr(tool, "timeout_seconds", None)
             or resolved_settings.agent_tool_timeout_seconds
         )
+        tracer = trace.get_tracer("telvyn.agents")
         try:
             try:
-                result = await asyncio.wait_for(
-                    tool.execute(
-                        session, run, step, validated_args, user, resolved_settings
-                    ),
-                    timeout=tool_timeout,
-                )
+                with tracer.start_as_current_span("agent.tool") as span:
+                    span.set_attribute("agent.tool.name", tool_name)
+                    span.set_attribute("agent.run_id", str(run.id))
+                    span.set_attribute("agent.org_id", str(run.org_id))
+                    span.set_attribute("agent.tool.timeout_seconds", tool_timeout)
+                    result = await asyncio.wait_for(
+                        tool.execute(
+                            session, run, step, validated_args, user, resolved_settings
+                        ),
+                        timeout=tool_timeout,
+                    )
+                    span.set_attribute("agent.tool.status", "ok")
             except TimeoutError as exc:
                 raise ToolError(
                     f"Tool '{tool_name}' timed out after {tool_timeout:.0f}s",

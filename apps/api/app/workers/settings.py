@@ -9,6 +9,7 @@ from typing import Any
 
 from arq import cron
 from arq.connections import RedisSettings
+from opentelemetry import trace
 from sqlalchemy import delete, select
 
 from app.config import Settings
@@ -159,9 +160,22 @@ async def run_agent(ctx: dict[str, Any], run_id: str) -> dict[str, Any]:
                     .all()
                 )
             try:
-                run = await run_agent_step(
-                    session, run, user, user_roles, settings, lease_token=claim.lease.token
-                )
+                with trace.get_tracer("telvyn.agents").start_as_current_span("agent.run") as span:
+                    span.set_attribute("agent.run_id", str(rid))
+                    span.set_attribute("agent.org_id", str(org_id))
+                    span.set_attribute("agent.attempt", claim.run.attempt)
+                    run = await run_agent_step(
+                        session,
+                        run,
+                        user,
+                        user_roles,
+                        settings,
+                        lease_token=claim.lease.token,
+                    )
+                    span.set_attribute("agent.status", run.status)
+                    span.set_attribute("agent.steps", run.step_count)
+                    span.set_attribute("agent.tokens_used", run.tokens_used)
+                    span.set_attribute("agent.cost_usd", float(run.cost_usd or 0))
             except LeaseLostError:
                 await session.rollback()
                 logger.info("agent run %s lease lost during execution", rid)

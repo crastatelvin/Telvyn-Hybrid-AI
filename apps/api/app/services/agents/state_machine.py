@@ -27,6 +27,7 @@ from typing import Any, Literal
 
 from langgraph.graph import END, StateGraph
 from langgraph.types import RunnableConfig
+from opentelemetry import trace
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -745,6 +746,9 @@ async def _auxiliary_llm_call(
         },
         {"role": "user", "content": prompt},
     ]
+    span = trace.get_tracer("telvyn.agents").start_span(f"agent.{name}")
+    span.set_attribute("agent.run_id", str(run.id))
+    span.set_attribute("gen_ai.request.model", model_name)
     try:
         result: CompletionResult = await adapter.complete_with_tools(
             messages,
@@ -753,13 +757,18 @@ async def _auxiliary_llm_call(
             max_tokens=settings.chat_max_tokens,
             temperature=settings.chat_temperature,
         )
+        span.set_attribute("agent.llm.status", "ok")
     except Exception as exc:  # noqa: BLE001 - auxiliary reasoning is best effort
+        span.record_exception(exc)
+        span.set_attribute("agent.llm.status", "failed")
         step.status = "failed"
         step.error = str(exc)[:1000]
         step.completed_at = utcnow()
         step.latency_ms = int((step.completed_at - started).total_seconds() * 1000)
         logger.warning("agent %s call failed for run %s: %s", name, run.id, exc)
         return None
+    finally:
+        span.end()
 
     tokens, cost = _track_usage(
         state, result, settings, provider=provider_name, model=model_name
@@ -1173,6 +1182,10 @@ async def _run_agent_loop(
                 started_at=llm_started,
             )
             try:
+                llm_span = trace.get_tracer("telvyn.agents").start_span("agent.llm")
+                llm_span.set_attribute("agent.run_id", str(run.id))
+                llm_span.set_attribute("gen_ai.provider.name", provider_name)
+                llm_span.set_attribute("gen_ai.request.model", model_name)
                 result: CompletionResult = await adapter.complete_with_tools(
                     messages,
                     tool_schemas,
@@ -1180,7 +1193,17 @@ async def _run_agent_loop(
                     max_tokens=settings.chat_max_tokens,
                     temperature=settings.chat_temperature,
                 )
+                usage = result.usage
+                llm_span.set_attribute(
+                    "gen_ai.usage.input_tokens", (usage.input_tokens if usage else 0) or 0
+                )
+                llm_span.set_attribute(
+                    "gen_ai.usage.output_tokens", (usage.output_tokens if usage else 0) or 0
+                )
+                llm_span.set_attribute("agent.llm.status", "ok")
             except Exception as exc:  # noqa: BLE001
+                llm_span.record_exception(exc)
+                llm_span.set_attribute("agent.llm.status", "failed")
                 llm_step.status = "failed"
                 llm_step.error = str(exc)[:1000]
                 llm_step.completed_at = utcnow()
@@ -1190,6 +1213,8 @@ async def _run_agent_loop(
                 state.status = "failed"
                 state.error = f"Provider error: {exc}"
                 break
+            finally:
+                llm_span.end()
 
             tokens, cost = _track_usage(
                 state, result, settings, provider=provider_name, model=model_name
