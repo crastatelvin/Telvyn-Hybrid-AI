@@ -21,7 +21,10 @@ from app.errors import RateLimitError
 from app.models import Conversation, Membership
 from app.routers.workspaces import get_workspace
 from app.services.agents.dispatch import enqueue_agent_run
-from app.services.agents.guardrails import enforce_org_agent_limits
+from app.services.agents.guardrails import (
+    enforce_org_agent_limits,
+    enforce_workspace_agent_limits,
+)
 from app.services.agents.leases import (
     SETTLED_STREAM_STATUSES,
     LeaseLostError,
@@ -267,6 +270,7 @@ async def create_run(
     workspace_id = await _get_workspace_id(context, db, workspace_id)
     await _enforce_rate_limit(request, context, settings, "create_run")
     await enforce_org_agent_limits(db, settings, context.org.id)
+    await enforce_workspace_agent_limits(db, settings, workspace_id)
     if payload.conversation_id is not None:
         conversation = await db.get(Conversation, payload.conversation_id)
         if (
@@ -640,6 +644,9 @@ async def execute_run_step(
     await enforce_org_agent_limits(
         db, settings, context.org.id, exclude_run_id=run.id
     )
+    await enforce_workspace_agent_limits(
+        db, settings, workspace_id, exclude_run_id=run.id
+    )
 
     return await _dispatch_or_execute_run(request, context, db, settings, run)
 
@@ -711,6 +718,9 @@ async def continue_run(
     await enforce_org_agent_limits(
         db, settings, context.org.id, exclude_run_id=run.id
     )
+    await enforce_workspace_agent_limits(
+        db, settings, workspace_id, exclude_run_id=run.id
+    )
     run = await continue_agent_run(db, run)
     await db.commit()
     if run.status == "waiting_approval":
@@ -754,6 +764,9 @@ async def resume_run(
         )
     await enforce_org_agent_limits(
         db, settings, context.org.id, exclude_run_id=run.id
+    )
+    await enforce_workspace_agent_limits(
+        db, settings, workspace_id, exclude_run_id=run.id
     )
 
     user_roles = await _user_roles(db, context)
@@ -957,6 +970,9 @@ async def decide_approval(
         )
     await enforce_org_agent_limits(
         db, settings, context.org.id, exclude_run_id=run.id
+    )
+    await enforce_workspace_agent_limits(
+        db, settings, workspace_id, exclude_run_id=run.id
     )
 
     user_roles = await _user_roles(db, context)

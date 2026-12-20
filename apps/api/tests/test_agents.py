@@ -2481,6 +2481,84 @@ class TestAgentAPI:
         assert decided.status_code == 200, decided.text
         assert decided.json()["action"] == "deny"
 
+    async def test_workspace_budget_and_concurrency_guardrails(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        application,
+    ):
+        from sqlalchemy import select
+
+        from app.db import utcnow
+        from app.models import Workspace
+        from app.services.agents.models import AgentRun
+
+        settings = application.state.settings
+        second_ws = (
+            await client.post(
+                "/api/v1/workspaces", json={"name": "Second Agent WS"}, headers=auth_headers
+            )
+        ).json()["id"]
+
+        settings.agent_workspace_daily_budget_usd = 0.5
+        try:
+            async with application.state.sessionmaker() as session:
+                ws = (
+                    await session.execute(
+                        select(Workspace).where(Workspace.id == uuid.UUID(workspace_id))
+                    )
+                ).scalar_one()
+                session.add(
+                    AgentRun(
+                        org_id=ws.org_id,
+                        workspace_id=ws.id,
+                        agent_type="general",
+                        goal="spent in ws1",
+                        status="completed",
+                        max_steps=1,
+                        max_tokens=1000,
+                        cost_usd=0.6,
+                        completed_at=utcnow(),
+                    )
+                )
+                await session.commit()
+
+            blocked = await client.post(
+                f"/api/v1/agents/runs?workspace_id={workspace_id}",
+                json={"agent_type": "general", "goal": "over workspace budget"},
+                headers=auth_headers,
+            )
+            assert blocked.status_code == 429, blocked.text
+            assert "workspace" in blocked.text.lower()
+
+            allowed = await client.post(
+                f"/api/v1/agents/runs?workspace_id={second_ws}",
+                json={"agent_type": "general", "goal": "other workspace"},
+                headers=auth_headers,
+            )
+            assert allowed.status_code == 201, allowed.text
+        finally:
+            settings.agent_workspace_daily_budget_usd = 0.0
+
+        settings.agent_max_concurrent_runs_per_workspace = 1
+        try:
+            second_active = await client.post(
+                f"/api/v1/agents/runs?workspace_id={second_ws}",
+                json={"agent_type": "general", "goal": "second active"},
+                headers=auth_headers,
+            )
+            assert second_active.status_code == 429, second_active.text
+
+            other_workspace = await client.post(
+                f"/api/v1/agents/runs?workspace_id={workspace_id}",
+                json={"agent_type": "general", "goal": "different workspace"},
+                headers=auth_headers,
+            )
+            assert other_workspace.status_code == 201, other_workspace.text
+        finally:
+            settings.agent_max_concurrent_runs_per_workspace = 0
+
     async def test_viewer_cannot_create_or_execute_runs(
         self,
         client: httpx.AsyncClient,

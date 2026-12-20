@@ -119,6 +119,15 @@ class Settings(BaseSettings):
     agent_max_concurrent_runs_per_org: int = Field(
         0, ge=0, alias="TELVYN_AGENT_MAX_CONCURRENT_RUNS_PER_ORG"
     )
+    agent_workspace_daily_budget_usd: float = Field(
+        0.0, ge=0, alias="TELVYN_AGENT_WORKSPACE_DAILY_BUDGET_USD"
+    )
+    agent_workspace_monthly_budget_usd: float = Field(
+        0.0, ge=0, alias="TELVYN_AGENT_WORKSPACE_MONTHLY_BUDGET_USD"
+    )
+    agent_max_concurrent_runs_per_workspace: int = Field(
+        0, ge=0, alias="TELVYN_AGENT_MAX_CONCURRENT_RUNS_PER_WORKSPACE"
+    )
     # Optional planning/reflection/critic loop (per-run opt-in flags).
     agent_reflection_every_steps: int = Field(
         3, ge=0, alias="TELVYN_AGENT_REFLECTION_EVERY_STEPS"
