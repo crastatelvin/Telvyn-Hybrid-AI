@@ -385,6 +385,8 @@ export const api = {
     max_tokens?: number;
     max_cost_usd?: number | null;
     requires_approval?: boolean;
+    planning_enabled?: boolean;
+    critic_enabled?: boolean;
   }) =>
     apiFetch<AgentRun>(`/agents/runs?workspace_id=${encodeURIComponent(workspaceId)}`, {
       method: "POST",

@@ -80,6 +80,8 @@ export default function RunsPage() {
   const [maxTokens, setMaxTokens] = useState("100000");
   const [maxCost, setMaxCost] = useState("");
   const [requiresApproval, setRequiresApproval] = useState(false);
+  const [planningEnabled, setPlanningEnabled] = useState(false);
+  const [criticEnabled, setCriticEnabled] = useState(false);
   const activeRunId = searchParams.get("run") ?? "";
   const viewDetail = !!activeRunId;
 
@@ -217,9 +219,13 @@ export default function RunsPage() {
         max_tokens: Number(maxTokens) || 100000,
         max_cost_usd: maxCost.trim() ? Number(maxCost) : null,
         requires_approval: requiresApproval,
+        planning_enabled: planningEnabled,
+        critic_enabled: criticEnabled,
       });
       setGoalInput("");
       setRequiresApproval(false);
+      setPlanningEnabled(false);
+      setCriticEnabled(false);
       setNotice("Agent run created.");
       await load();
     } catch (err) {
@@ -382,6 +388,22 @@ export default function RunsPage() {
                     onChange={(e) => setRequiresApproval(e.target.checked)}
                   />
                   Require approval
+                </label>
+                <label className="flex items-center gap-1 text-zinc-400">
+                  <input
+                    type="checkbox"
+                    checked={planningEnabled}
+                    onChange={(e) => setPlanningEnabled(e.target.checked)}
+                  />
+                  Plan + reflect
+                </label>
+                <label className="flex items-center gap-1 text-zinc-400">
+                  <input
+                    type="checkbox"
+                    checked={criticEnabled}
+                    onChange={(e) => setCriticEnabled(e.target.checked)}
+                  />
+                  Critic
                 </label>
               </div>
             </div>
@@ -997,6 +1019,18 @@ function RunDetail({
           <span className={`inline-block px-2 py-0.5 rounded text-xs border ${statusBadge(run.status)}`}>
             {run.status.replace("_", " ")}
           </span>
+          <div className="mt-2 flex flex-wrap gap-1">
+            {run.planning_enabled && (
+              <span className="rounded border border-violet-500/30 px-1.5 py-0.5 text-[10px] text-violet-300">
+                planning
+              </span>
+            )}
+            {run.critic_enabled && (
+              <span className="rounded border border-sky-500/30 px-1.5 py-0.5 text-[10px] text-sky-300">
+                critic
+              </span>
+            )}
+          </div>
         </div>
         <div className="rounded-lg border border-zinc-800 bg-zinc-900 p-4">
           <p className="text-xs text-zinc-500 mb-1">Provider / Model</p>

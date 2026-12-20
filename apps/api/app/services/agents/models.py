@@ -79,6 +79,10 @@ class AgentRun(Base):
     max_cost_usd: Mapped[float | None] = mapped_column(nullable=True)
     # Approval
     requires_approval: Mapped[bool] = mapped_column(default=False)
+    # Optional reasoning loop: plan before acting, reflect periodically, and
+    # have a critic verify the final answer before completing.
+    planning_enabled: Mapped[bool] = mapped_column(default=False)
+    critic_enabled: Mapped[bool] = mapped_column(default=False)
     approval_action: Mapped[str | None] = mapped_column(String(20), nullable=True)  # allow | deny
     approval_actor_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True

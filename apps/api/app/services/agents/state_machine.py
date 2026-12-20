@@ -121,6 +121,10 @@ class AgentState(BaseModel):
     # Recalled memories, framed as untrusted data for the model
     memory_context: str | None = None
     conversation_linked: bool = False
+    # Opt-in planning/reflection/critic
+    plan: str | None = None
+    reflections: list[str] = Field(default_factory=list)
+    critic_rounds: int = 0
 
     # Current tool step being executed
     current_step: dict[str, Any] | None = None
@@ -173,6 +177,34 @@ Think step by step and be thorough.""",
 
 def get_system_prompt(agent_type: str) -> str:
     return SYSTEM_PROMPTS.get(agent_type, SYSTEM_PROMPTS["general"])
+
+
+PLANNER_PROMPT = """You are planning an agent run before execution.
+Goal: {goal}
+Available tools: {tools}
+
+Write a short numbered plan (at most 6 steps) for achieving the goal.
+Do not call tools and do not answer the goal. Output only the plan."""
+
+REFLECTOR_PROMPT = """You are reviewing progress on an agent run.
+Goal: {goal}
+Current plan:
+{plan}
+
+Recent observations:
+{recent}
+
+In at most 3 sentences: what has been learned, what remains, and whether the
+plan should change. Do not call tools."""
+
+CRITIC_PROMPT = """You are verifying a proposed final answer for an agent run.
+Goal: {goal}
+
+Proposed final answer:
+{answer}
+
+If the answer fully achieves the goal and is supported by the work done, reply
+exactly "APPROVE". Otherwise reply "REVISE: <one-sentence reason>"."""
 
 
 def _agent_system_message(agent_type: str, goal: str) -> dict[str, Any]:
@@ -545,6 +577,16 @@ async def _list_tool_schemas(
 
 def _build_llm_messages(state: AgentState) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = [_agent_system_message(state.agent_type, state.goal)]
+    if state.plan:
+        messages.append(
+            {
+                "role": "system",
+                "content": (
+                    "Current plan (created by you; revise it when evidence changes):\n"
+                    f"{state.plan}"
+                ),
+            }
+        )
     if state.memory_context:
         messages.append(
             {
@@ -662,6 +704,75 @@ async def _create_step(
     session.add(step)
     await session.flush()
     return step
+
+
+async def _auxiliary_llm_call(
+    session: AsyncSession,
+    run: AgentRun,
+    state: AgentState,
+    adapter: Any,
+    model_name: str,
+    settings: Settings,
+    *,
+    name: str,
+    prompt: str,
+    provider_name: str | None = None,
+) -> str | None:
+    """One bounded planner/reflector/critic call, recorded as an LLM step.
+
+    Auxiliary reasoning is best effort: provider failures are recorded on the
+    step but never fail the run. Successful calls count toward the run's step,
+    token, and cost budgets.
+    """
+    started = utcnow()
+    step = await _create_step(
+        session,
+        state,
+        run,
+        kind="llm",
+        name=name,
+        status="running",
+        input={"purpose": name, "prompt_chars": len(prompt)},
+        started_at=started,
+    )
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are a concise planning assistant for an autonomous agent. "
+                "Never call tools; reply with text only."
+            ),
+        },
+        {"role": "user", "content": prompt},
+    ]
+    try:
+        result: CompletionResult = await adapter.complete_with_tools(
+            messages,
+            [],
+            model_name,
+            max_tokens=settings.chat_max_tokens,
+            temperature=settings.chat_temperature,
+        )
+    except Exception as exc:  # noqa: BLE001 - auxiliary reasoning is best effort
+        step.status = "failed"
+        step.error = str(exc)[:1000]
+        step.completed_at = utcnow()
+        step.latency_ms = int((step.completed_at - started).total_seconds() * 1000)
+        logger.warning("agent %s call failed for run %s: %s", name, run.id, exc)
+        return None
+
+    tokens, cost = _track_usage(
+        state, result, settings, provider=provider_name, model=model_name
+    )
+    step.status = "completed"
+    step.tokens_used = tokens
+    step.cost_usd = cost
+    step.completed_at = utcnow()
+    step.latency_ms = int((step.completed_at - started).total_seconds() * 1000)
+    content = (result.content or "").strip()
+    step.output = {"content": content[:4000], "finish_reason": result.finish_reason}
+    state.step_count += 1
+    return content or None
 
 
 # ===================== Tool Execution =====================
@@ -836,6 +947,8 @@ async def create_agent_run(
     max_tokens: int = 100_000,
     max_cost_usd: float | None = None,
     requires_approval: bool = False,
+    planning_enabled: bool = False,
+    critic_enabled: bool = False,
     max_attempts: int = 3,
 ) -> AgentRun:
     """Create a new agent run in the database.
@@ -860,6 +973,8 @@ async def create_agent_run(
         max_tokens=max_tokens,
         max_cost_usd=max_cost_usd,
         requires_approval=requires_approval,
+        planning_enabled=planning_enabled,
+        critic_enabled=critic_enabled,
         max_attempts=max_attempts,
     )
     session.add(run)
@@ -1020,6 +1135,25 @@ async def _run_agent_loop(
                 )
                 break
 
+            # --- Optional planning phase (first turn only) ------------------
+            if run.planning_enabled and state.plan is None:
+                tool_names = ", ".join(
+                    schema["function"]["name"] for schema in tool_schemas
+                ) or "none"
+                plan = await _auxiliary_llm_call(
+                    session,
+                    run,
+                    state,
+                    adapter,
+                    model_name,
+                    settings,
+                    name="planner",
+                    prompt=PLANNER_PROMPT.format(goal=state.goal, tools=tool_names),
+                    provider_name=provider_name,
+                )
+                if plan:
+                    state.plan = plan[:4000]
+
             # --- LLM turn ---------------------------------------------------
             messages = _build_llm_messages(state)
             llm_started = utcnow()
@@ -1088,6 +1222,32 @@ async def _run_agent_loop(
 
             # --- No tool calls => final answer ------------------------------
             if not result.tool_calls:
+                answer = result.content or ""
+                if run.critic_enabled and state.critic_rounds < settings.agent_critic_rounds:
+                    verdict = await _auxiliary_llm_call(
+                        session,
+                        run,
+                        state,
+                        adapter,
+                        model_name,
+                        settings,
+                        name="critic",
+                        prompt=CRITIC_PROMPT.format(goal=state.goal, answer=answer[:8000]),
+                        provider_name=provider_name,
+                    )
+                    if verdict and verdict.upper().startswith("REVISE"):
+                        state.critic_rounds += 1
+                        state.messages.append(
+                            {
+                                "role": "system",
+                                "content": (
+                                    f"Critic feedback on your draft answer: {verdict[:2000]}\n"
+                                    "Revise the answer before finishing."
+                                ),
+                            }
+                        )
+                        await commit_super_step()
+                        continue
                 state.status = "completed"
                 state.result = {
                     "summary": "Agent completed",
@@ -1161,6 +1321,43 @@ async def _run_agent_loop(
 
             # Commit steps + checkpoint + run state for this super-step.
             await commit_super_step()
+
+            # --- Optional reflection every N reasoning steps ---------------
+            every = settings.agent_reflection_every_steps
+            if (
+                run.planning_enabled
+                and every > 0
+                and len(state.reflections) < settings.agent_max_reflections
+                and state.step_count >= (len(state.reflections) + 1) * every
+            ):
+                recent = "\n".join(
+                    f"- {str(message.get('content') or '')[:1500]}"
+                    for message in state.messages[-4:]
+                    if message.get("role") in {"tool", "assistant"}
+                )
+                reflection = await _auxiliary_llm_call(
+                    session,
+                    run,
+                    state,
+                    adapter,
+                    model_name,
+                    settings,
+                    name="reflector",
+                    prompt=REFLECTOR_PROMPT.format(
+                        goal=state.goal,
+                        plan=state.plan or "(no explicit plan)",
+                        recent=recent or "(no observations yet)",
+                    ),
+                    provider_name=provider_name,
+                )
+                if reflection:
+                    state.reflections.append(reflection[:2000])
+                    state.messages.append(
+                        {
+                            "role": "system",
+                            "content": f"Reflection on progress: {reflection[:2000]}",
+                        }
+                    )
 
             if state.status == "waiting_approval":
                 return run
@@ -1588,6 +1785,8 @@ async def replay_agent_run(
         max_tokens=original.max_tokens,
         max_cost_usd=original.max_cost_usd,
         requires_approval=original.requires_approval,
+        planning_enabled=original.planning_enabled,
+        critic_enabled=original.critic_enabled,
         max_attempts=original.max_attempts or 3,
     )
 

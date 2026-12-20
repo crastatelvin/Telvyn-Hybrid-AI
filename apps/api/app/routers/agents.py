@@ -225,6 +225,8 @@ async def create_run(
         max_tokens=payload.max_tokens,
         max_cost_usd=payload.max_cost_usd,
         requires_approval=payload.requires_approval,
+        planning_enabled=payload.planning_enabled,
+        critic_enabled=payload.critic_enabled,
         max_attempts=settings.agent_max_attempts,
     )
     await db.commit()
@@ -317,6 +319,8 @@ async def get_run(
         "max_tokens": run.max_tokens,
         "max_cost_usd": run.max_cost_usd,
         "requires_approval": run.requires_approval,
+        "planning_enabled": run.planning_enabled,
+        "critic_enabled": run.critic_enabled,
         "approval_action": run.approval_action,
         "approval_actor_id": run.approval_actor_id,
         "approval_reason": run.approval_reason,

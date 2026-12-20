@@ -326,6 +326,8 @@ export type AgentRun = {
   max_tokens: number;
   max_cost_usd: number | null;
   requires_approval: boolean;
+  planning_enabled: boolean;
+  critic_enabled: boolean;
   approval_action: string | null;
   approval_actor_id: string | null;
   approval_reason: string | null;

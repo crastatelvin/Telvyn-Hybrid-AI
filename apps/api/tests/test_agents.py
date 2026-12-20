@@ -1254,6 +1254,157 @@ class TestAgentAPI:
         assert executed.status_code == 400
         assert "cancelled" in executed.text
 
+    async def test_planning_and_critic_loop(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        from app.services.providers.base import CompletionResult
+
+        class _Provider:
+            supports_tools = True
+
+            async def complete_with_tools(
+                self, messages, tools, model, *, max_tokens, temperature
+            ):
+                last = messages[-1]["content"] if messages else ""
+                if "Write a short numbered plan" in last:
+                    return CompletionResult(content="1. Inspect\n2. Answer")
+                if "reply exactly" in last:
+                    return CompletionResult(content="APPROVE")
+                return CompletionResult(content="Final answer.")
+
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider",
+            lambda *a, **k: _Provider(),
+        )
+        create = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={
+                "agent_type": "general",
+                "goal": "Plan and verify",
+                "planning_enabled": True,
+                "critic_enabled": True,
+            },
+            headers=auth_headers,
+        )
+        assert create.status_code == 201, create.text
+        run_id = create.json()["id"]
+        assert create.json()["planning_enabled"] is True
+        assert create.json()["critic_enabled"] is True
+
+        executed = await client.post(
+            f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert executed.status_code == 200, executed.text
+        assert executed.json()["status"] == "completed"
+
+        detail = (
+            await client.get(
+                f"/api/v1/agents/runs/{run_id}?workspace_id={workspace_id}",
+                headers=auth_headers,
+            )
+        ).json()
+        names = [step["name"] for step in detail["steps"]]
+        assert "planner" in names
+        assert "critic" in names
+        assert detail["state"]["plan"] == "1. Inspect\n2. Answer"
+        assert detail["result"]["content"] == "Final answer."
+
+    async def test_critic_can_request_one_revision(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        from app.services.providers.base import CompletionResult
+
+        calls = {"n": 0}
+
+        class _Provider:
+            supports_tools = True
+
+            async def complete_with_tools(
+                self, messages, tools, model, *, max_tokens, temperature
+            ):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return CompletionResult(content="Draft answer.")
+                if calls["n"] == 2:
+                    return CompletionResult(content="REVISE: add evidence")
+                return CompletionResult(content="Final with evidence.")
+
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider",
+            lambda *a, **k: _Provider(),
+        )
+        create = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={"agent_type": "general", "goal": "Revise me", "critic_enabled": True},
+            headers=auth_headers,
+        )
+        run_id = create.json()["id"]
+        executed = await client.post(
+            f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert executed.status_code == 200, executed.text
+        assert executed.json()["status"] == "completed"
+        assert executed.json()["result"]["content"] == "Final with evidence."
+        assert executed.json()["state"]["critic_rounds"] == 1
+
+    async def test_planner_failure_is_non_fatal(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        from app.services.providers.base import CompletionResult
+
+        calls = {"n": 0}
+
+        class _Provider:
+            supports_tools = True
+
+            async def complete_with_tools(
+                self, messages, tools, model, *, max_tokens, temperature
+            ):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise RuntimeError("planner unavailable")
+                return CompletionResult(content="Done anyway.")
+
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider",
+            lambda *a, **k: _Provider(),
+        )
+        create = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={"agent_type": "general", "goal": "Plan best effort", "planning_enabled": True},
+            headers=auth_headers,
+        )
+        run_id = create.json()["id"]
+        executed = await client.post(
+            f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert executed.status_code == 200, executed.text
+        assert executed.json()["status"] == "completed"
+        detail = (
+            await client.get(
+                f"/api/v1/agents/runs/{run_id}?workspace_id={workspace_id}",
+                headers=auth_headers,
+            )
+        ).json()
+        planner = [step for step in detail["steps"] if step["name"] == "planner"]
+        assert planner and planner[0]["status"] == "failed"
+        assert detail["state"]["plan"] is None
+
     async def test_viewer_cannot_create_or_execute_runs(
         self,
         client: httpx.AsyncClient,

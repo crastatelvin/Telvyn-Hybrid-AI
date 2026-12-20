@@ -22,6 +22,8 @@ class AgentRunCreate(BaseModel):
     max_tokens: int = Field(default=100_000, ge=1_000, le=1_000_000)
     max_cost_usd: float | None = Field(default=None, ge=0.01, le=1000.0)
     requires_approval: bool = False
+    planning_enabled: bool = False
+    critic_enabled: bool = False
 
 
 class AgentRunUpdate(BaseModel):
@@ -54,6 +56,8 @@ class AgentRunOut(BaseModel):
     max_tokens: int
     max_cost_usd: float | None
     requires_approval: bool
+    planning_enabled: bool
+    critic_enabled: bool
     approval_action: str | None
     approval_actor_id: uuid.UUID | None
     approval_reason: str | None

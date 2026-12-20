@@ -109,6 +109,12 @@ class Settings(BaseSettings):
     agent_code_max_source_chars: int = Field(200_000, alias="TELVYN_AGENT_CODE_MAX_SOURCE_CHARS")
     # Agent runtime budgets and pricing (used for cost budget enforcement).
     agent_max_wall_seconds: int = Field(600, alias="TELVYN_AGENT_MAX_WALL_SECONDS")
+    # Optional planning/reflection/critic loop (per-run opt-in flags).
+    agent_reflection_every_steps: int = Field(
+        3, ge=0, alias="TELVYN_AGENT_REFLECTION_EVERY_STEPS"
+    )
+    agent_max_reflections: int = Field(2, ge=0, le=10, alias="TELVYN_AGENT_MAX_REFLECTIONS")
+    agent_critic_rounds: int = Field(1, ge=0, le=3, alias="TELVYN_AGENT_CRITIC_ROUNDS")
     agent_input_cost_per_million_usd: float = Field(
         0.0, ge=0, alias="TELVYN_AGENT_INPUT_COST_PER_MILLION_USD"
     )
