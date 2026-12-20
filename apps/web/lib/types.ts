@@ -347,6 +347,7 @@ export type AgentSchedule = {
   workspace_id: string;
   user_id: string | null;
   agent_type: string;
+  goal: string;
   provider: string | null;
   model: string | null;
   context: Record<string, unknown> | null;

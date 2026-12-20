@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, FileText, Link2, Loader2, Play, ShieldCheck, X } from "lucide-react";
+import { Activity, CalendarClock, FileText, Link2, Loader2, Play, Plus, ShieldCheck, Trash2, X } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
@@ -8,8 +8,10 @@ import type {
   AgentApproval,
   AgentRun,
   AgentRunDetail,
+  AgentSchedule,
   AgentToolInvocation,
   MeResponse,
+  ProviderOption,
   Workspace,
 } from "@/lib/types";
 import { AppNav } from "@/components/AppNav";
@@ -34,6 +36,27 @@ function formatTime(iso: string | null): string {
   return new Date(iso).toLocaleString();
 }
 
+function preview(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  return text.length > 220 ? text.slice(0, 220) + "…" : text;
+}
+
+function defaultScheduleTime(): string {
+  const d = new Date(Date.now() + 60 * 60 * 1000);
+  const offset = d.getTimezoneOffset();
+  return new Date(d.getTime() - offset * 60000).toISOString().slice(0, 16);
+}
+
+function JsonCell({ value }: { value: unknown }) {
+  const full = value === null || value === undefined ? "—" : typeof value === "string" ? value : JSON.stringify(value);
+  return (
+    <span className="block max-w-[260px] truncate font-mono text-[10px] text-zinc-500" title={full}>
+      {preview(value)}
+    </span>
+  );
+}
+
 export default function RunsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -41,12 +64,19 @@ export default function RunsPage() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [workspaceId, setWorkspaceId] = useState("");
   const [runs, setRuns] = useState<AgentRun[]>([]);
+  const [schedules, setSchedules] = useState<AgentSchedule[]>([]);
+  const [providers, setProviders] = useState<ProviderOption[]>([]);
   const [detail, setDetail] = useState<AgentRunDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [goalInput, setGoalInput] = useState("");
+  const [provider, setProvider] = useState("");
+  const [model, setModel] = useState("");
+  const [maxSteps, setMaxSteps] = useState("20");
+  const [maxTokens, setMaxTokens] = useState("100000");
+  const [maxCost, setMaxCost] = useState("");
   const [requiresApproval, setRequiresApproval] = useState(false);
   const activeRunId = searchParams.get("run") ?? "";
   const viewDetail = !!activeRunId;
@@ -65,10 +95,16 @@ export default function RunsPage() {
     if (!workspaceId) return;
     setLoading(true);
     try {
-      const rows = await api.agentRuns(workspaceId, { limit: 50 });
+      const [rows, scheduleRows] = await Promise.all([
+        api.agentRuns(workspaceId, { limit: 50 }),
+        api.agentSchedules(workspaceId),
+      ]);
       setRuns(rows);
+      setSchedules(scheduleRows);
       if (viewDetail) {
         await loadDetail(activeRunId);
+      } else {
+        setDetail(null);
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to load runs.");
@@ -95,18 +131,51 @@ export default function RunsPage() {
   }, []);
 
   useEffect(() => {
+    if (!workspaceId) return;
+    (async () => {
+      try {
+        const options = await api.providerOptions(workspaceId);
+        setProviders(options);
+        const first = options[0];
+        setProvider(first?.provider ?? "");
+        setModel(first?.default_model ?? "");
+      } catch {
+        // Provider list is optional; the backend falls back to configured defaults.
+      }
+    })();
+  }, [workspaceId]);
+
+  useEffect(() => {
     load();
   }, [load]);
 
-  const canWrite = (me?.orgs[0]?.role ?? "viewer") !== "viewer";
+  useEffect(() => {
+    if (!viewDetail || !detail) return;
+    if (!["pending", "running"].includes(detail.status)) return;
+    const timer = setInterval(() => {
+      load();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [viewDetail, detail, load]);
+
+  const activeRole =
+    me?.orgs.find((o) => o.id === me.active_org_id)?.role ?? me?.orgs[0]?.role ?? "viewer";
+  const canWrite = activeRole !== "viewer";
+  const selectedProvider = providers.find((p) => p.provider === provider);
 
   async function createRun() {
     if (!goalInput.trim()) return;
     setCreating(true);
+    setError(null);
     try {
       await api.agentRunCreate(workspaceId, {
         agent_type: "general",
         goal: goalInput,
+        provider: provider || null,
+        model: model || null,
+        max_steps: Number(maxSteps) || 20,
+        max_tokens: Number(maxTokens) || 100000,
+        max_cost_usd: maxCost.trim() ? Number(maxCost) : null,
         requires_approval: requiresApproval,
       });
       setGoalInput("");
@@ -121,17 +190,18 @@ export default function RunsPage() {
   }
 
   async function executeRun(runId: string) {
+    setError(null);
     try {
       await api.agentRunExecute(runId, workspaceId);
       setNotice("Run executed.");
       await load();
-      if (viewDetail) await loadDetail(runId);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to execute run.");
     }
   }
 
   async function resumeRun(runId: string, action: "allow" | "deny", reason?: string, approvalId?: string) {
+    setError(null);
     try {
       await api.agentRunResume(runId, workspaceId, {
         ...(approvalId ? { approval_id: approvalId } : {}),
@@ -140,7 +210,6 @@ export default function RunsPage() {
       });
       setNotice(`Run ${action === "allow" ? "allowed" : "denied"}.`);
       await load();
-      if (viewDetail) await loadDetail(runId);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : `Failed to ${action} run.`);
     }
@@ -148,17 +217,18 @@ export default function RunsPage() {
 
   async function cancelRun(runId: string, reason?: string) {
     if (!confirm("Cancel this agent run?")) return;
+    setError(null);
     try {
       await api.agentRunCancel(runId, workspaceId, { reason });
       setNotice("Run cancelled.");
       await load();
-      if (viewDetail) await loadDetail(runId);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to cancel run.");
     }
   }
 
   async function replayRun(runId: string, reason?: string) {
+    setError(null);
     try {
       await api.agentRunReplay(runId, workspaceId, { reason });
       setNotice("Run replayed.");
@@ -168,13 +238,7 @@ export default function RunsPage() {
     }
   }
 
-  if (loading) return <Loader2 className="w-8 h-8" />;
-
-  if (error) {
-    return (
-      <div className="p-6 text-red-300">{error}</div>
-    );
-  }
+  if (loading && !me) return <Loader2 className="w-8 h-8" />;
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-200">
@@ -187,28 +251,117 @@ export default function RunsPage() {
               Inspector for agent runs, tool invocations, approvals, and schedules.
             </p>
           </div>
-          {canWrite && (
-            <div className="flex items-end gap-2">
-              <input
-                className="flex-1 rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-sm focus:outline-none focus:border-brand-500"
-                placeholder="Run goal…"
-                value={goalInput}
-                onChange={(e) => setGoalInput(e.target.value)}
-              />
-              <button
-                onClick={createRun}
-                disabled={creating || !goalInput.trim() || !workspaceId}
-                className="btn disabled:opacity-50"
-              >
-                {creating ? <Loader2 className="w-4 h-4" /> : <Play size={14} />} Create run
-              </button>
+          {!viewDetail && canWrite && (
+            <div className="flex flex-col gap-2 sm:items-end">
+              <div className="flex items-end gap-2">
+                <input
+                  className="flex-1 rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-sm focus:outline-none focus:border-brand-500"
+                  placeholder="Run goal…"
+                  value={goalInput}
+                  onChange={(e) => setGoalInput(e.target.value)}
+                />
+                <button
+                  onClick={createRun}
+                  disabled={creating || !goalInput.trim() || !workspaceId}
+                  className="btn disabled:opacity-50"
+                >
+                  {creating ? <Loader2 className="w-4 h-4" /> : <Play size={14} />} Create run
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  aria-label="Provider"
+                  value={provider}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setProvider(next);
+                    const option = providers.find((p) => p.provider === next);
+                    setModel(option?.default_model ?? "");
+                  }}
+                  className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5"
+                >
+                  <option value="">Default provider</option>
+                  {providers.map((p) => (
+                    <option key={p.provider} value={p.provider}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Model"
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5"
+                >
+                  {(selectedProvider?.models ?? []).map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                  {!selectedProvider && model && <option value={model}>{model}</option>}
+                </select>
+                <label className="flex items-center gap-1 text-zinc-400">
+                  Steps
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={maxSteps}
+                    onChange={(e) => setMaxSteps(e.target.value)}
+                    className="w-16 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5"
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-zinc-400">
+                  Tokens
+                  <input
+                    type="number"
+                    min={1000}
+                    max={1000000}
+                    step={1000}
+                    value={maxTokens}
+                    onChange={(e) => setMaxTokens(e.target.value)}
+                    className="w-24 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5"
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-zinc-400">
+                  Max $
+                  <input
+                    type="number"
+                    min={0.01}
+                    step={0.01}
+                    placeholder="none"
+                    value={maxCost}
+                    onChange={(e) => setMaxCost(e.target.value)}
+                    className="w-20 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5"
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-zinc-400">
+                  <input
+                    type="checkbox"
+                    checked={requiresApproval}
+                    onChange={(e) => setRequiresApproval(e.target.checked)}
+                  />
+                  Require approval
+                </label>
+              </div>
             </div>
           )}
         </div>
 
+        {error && (
+          <div className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">
+            <span>{error}</span>
+            <button onClick={() => setError(null)} aria-label="Dismiss error">
+              <X size={14} />
+            </button>
+          </div>
+        )}
         {notice && (
-          <div className="mb-4 p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 text-sm">
-            {notice}
+          <div className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300">
+            <span>{notice}</span>
+            <button onClick={() => setNotice(null)} aria-label="Dismiss notice">
+              <X size={14} />
+            </button>
           </div>
         )}
 
@@ -242,20 +395,30 @@ export default function RunsPage() {
             run={detail}
             workspaceId={workspaceId}
             onExecute={() => executeRun(detail.id)}
-            onResume={(action, reason) => resumeRun(detail.id, action, reason)}
+            onResume={(action, reason, approvalId) => resumeRun(detail.id, action, reason, approvalId)}
             onCancel={(reason) => cancelRun(detail.id, reason)}
             onReplay={(reason) => replayRun(detail.id, reason)}
             canWrite={canWrite}
           />
         ) : (
-          <RunList
-            runs={runs}
-            onExecute={executeRun}
-            onResume={(runId, action, reason) => resumeRun(runId, action, reason)}
-            onCancel={cancelRun}
-            onReplay={replayRun}
-            canWrite={canWrite}
-          />
+          <>
+            <RunList
+              runs={runs}
+              onExecute={executeRun}
+              onResume={(runId, action, reason) => resumeRun(runId, action, reason)}
+              onCancel={cancelRun}
+              onReplay={replayRun}
+              canWrite={canWrite}
+            />
+            <SchedulesPanel
+              schedules={schedules}
+              workspaceId={workspaceId}
+              canWrite={canWrite}
+              onChanged={load}
+              onError={setError}
+              onNotice={setNotice}
+            />
+          </>
         )}
       </main>
     </div>
@@ -285,16 +448,18 @@ function RunList({
     );
   }
   return (
-    <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 overflow-hidden">
+    <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 overflow-x-auto">
       <table className="w-full text-left text-sm">
         <thead>
           <tr className="border-b border-zinc-800 bg-zinc-900">
             <th className="p-3 font-medium text-zinc-400">ID</th>
             <th className="p-3 font-medium text-zinc-400">Type</th>
             <th className="p-3 font-medium text-zinc-400">Goal</th>
+            <th className="p-3 font-medium text-zinc-400">Model</th>
             <th className="p-3 font-medium text-zinc-400">Status</th>
             <th className="p-3 font-medium text-zinc-400">Steps</th>
             <th className="p-3 font-medium text-zinc-400">Tokens</th>
+            <th className="p-3 font-medium text-zinc-400">Cost</th>
             <th className="p-3 font-medium text-zinc-400">Created</th>
             <th className="p-3 font-medium text-zinc-400">Actions</th>
           </tr>
@@ -304,7 +469,11 @@ function RunList({
             <tr key={run.id}>
               <td className="p-3 font-mono text-xs text-zinc-400">{run.id.slice(0, 8)}</td>
               <td className="p-3 text-zinc-300">{run.agent_type}</td>
-              <td className="p-3 truncate max-w-xs">{run.goal}</td>
+              <td className="p-3 truncate max-w-xs" title={run.goal}>{run.goal}</td>
+              <td className="p-3 text-xs text-zinc-400">
+                {run.provider || "default"}
+                {run.model ? ` · ${run.model}` : ""}
+              </td>
               <td className="p-3">
                 <span className={`px-2 py-0.5 rounded text-xs border ${statusBadge(run.status)}`}>
                   {run.status.replace("_", " ")}
@@ -312,6 +481,7 @@ function RunList({
               </td>
               <td className="p-3 text-zinc-400">{run.step_count}</td>
               <td className="p-3 text-zinc-400">{run.tokens_used}</td>
+              <td className="p-3 font-mono text-xs text-zinc-400">${run.cost_usd.toFixed(4)}</td>
               <td className="p-3 text-zinc-400">{formatTime(run.created_at)}</td>
               <td className="p-3">
                 <div className="flex items-center gap-1">
@@ -340,7 +510,7 @@ function RunList({
                   )}
                   <button
                     onClick={() => onCancel(run.id)}
-                    disabled={!canWrite || ["completed", "failed", "cancelled", "rejected"].includes(run.status)}
+                    disabled={!canWrite || ["completed", "failed", "cancelled", "rejected", "budget_exhausted"].includes(run.status)}
                     className="btn-xs px-2 py-1 text-xs border border-zinc-700 hover:border-zinc-500 disabled:opacity-40"
                   >
                     Cancel
@@ -365,6 +535,180 @@ function RunList({
         </tbody>
       </table>
     </div>
+  );
+}
+
+function SchedulesPanel({
+  schedules,
+  workspaceId,
+  canWrite,
+  onChanged,
+  onError,
+  onNotice,
+}: {
+  schedules: AgentSchedule[];
+  workspaceId: string;
+  canWrite: boolean;
+  onChanged: () => Promise<void>;
+  onError: (message: string) => void;
+  onNotice: (message: string) => void;
+}) {
+  const [goal, setGoal] = useState("");
+  const [intervalMinutes, setIntervalMinutes] = useState("");
+  const [nextRunAt, setNextRunAt] = useState(defaultScheduleTime);
+  const [busy, setBusy] = useState(false);
+
+  async function createSchedule() {
+    if (!goal.trim() || !workspaceId) return;
+    setBusy(true);
+    try {
+      await api.agentScheduleCreate(workspaceId, {
+        agent_type: "general",
+        goal: goal.trim(),
+        interval_seconds: intervalMinutes.trim() ? Math.round(Number(intervalMinutes) * 60) : null,
+        next_run_at: new Date(nextRunAt).toISOString(),
+        enabled: true,
+        requires_approval: false,
+      });
+      setGoal("");
+      setIntervalMinutes("");
+      setNextRunAt(defaultScheduleTime());
+      onNotice("Schedule created.");
+      await onChanged();
+    } catch (err) {
+      onError(err instanceof ApiError ? err.message : "Failed to create schedule.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggle(schedule: AgentSchedule) {
+    try {
+      if (schedule.enabled) {
+        await api.agentScheduleDisable(schedule.id, workspaceId);
+        onNotice("Schedule disabled.");
+      } else {
+        await api.agentScheduleEnable(schedule.id, workspaceId);
+        onNotice("Schedule enabled.");
+      }
+      await onChanged();
+    } catch (err) {
+      onError(err instanceof ApiError ? err.message : "Failed to update schedule.");
+    }
+  }
+
+  async function remove(schedule: AgentSchedule) {
+    if (!confirm("Delete this schedule?")) return;
+    try {
+      await api.agentScheduleDelete(schedule.id, workspaceId);
+      onNotice("Schedule deleted.");
+      await onChanged();
+    } catch (err) {
+      onError(err instanceof ApiError ? err.message : "Failed to delete schedule.");
+    }
+  }
+
+  return (
+    <section className="mt-8">
+      <div className="mb-3 flex items-center gap-2">
+        <CalendarClock size={16} className="text-zinc-400" />
+        <h2 className="text-lg font-semibold">Schedules ({schedules.length})</h2>
+      </div>
+      {canWrite && (
+        <div className="mb-3 flex flex-wrap items-end gap-2 rounded-lg border border-zinc-800 bg-zinc-900/50 p-3">
+          <input
+            className="min-w-[200px] flex-1 rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-sm focus:outline-none focus:border-brand-500"
+            placeholder="Scheduled goal…"
+            value={goal}
+            onChange={(e) => setGoal(e.target.value)}
+          />
+          <label className="text-xs text-zinc-400">
+            Repeat (min)
+            <input
+              type="number"
+              min={1}
+              max={43200}
+              placeholder="one-shot"
+              value={intervalMinutes}
+              onChange={(e) => setIntervalMinutes(e.target.value)}
+              className="ml-1 w-24 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5"
+            />
+          </label>
+          <label className="text-xs text-zinc-400">
+            Next run
+            <input
+              type="datetime-local"
+              value={nextRunAt}
+              onChange={(e) => setNextRunAt(e.target.value)}
+              className="ml-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5"
+            />
+          </label>
+          <button
+            onClick={createSchedule}
+            disabled={busy || !goal.trim() || !workspaceId}
+            className="btn disabled:opacity-50"
+          >
+            {busy ? <Loader2 className="w-4 h-4" /> : <Plus size={14} />} Add schedule
+          </button>
+        </div>
+      )}
+      {schedules.length === 0 ? (
+        <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-6 text-center text-sm text-zinc-500">
+          No schedules yet.
+        </div>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-900/50">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-zinc-800 bg-zinc-900">
+                <th className="p-2 font-medium text-zinc-400">Goal</th>
+                <th className="p-2 font-medium text-zinc-400">Repeat</th>
+                <th className="p-2 font-medium text-zinc-400">Next run</th>
+                <th className="p-2 font-medium text-zinc-400">Last run</th>
+                <th className="p-2 font-medium text-zinc-400">Status</th>
+                <th className="p-2 font-medium text-zinc-400">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-800">
+              {schedules.map((schedule) => (
+                <tr key={schedule.id}>
+                  <td className="max-w-xs truncate p-2 text-zinc-200" title={schedule.goal}>{schedule.goal}</td>
+                  <td className="p-2 text-zinc-400">
+                    {schedule.interval_seconds ? `${Math.round(schedule.interval_seconds / 60)} min` : "One-shot"}
+                  </td>
+                  <td className="p-2 text-zinc-400">{formatTime(schedule.next_run_at)}</td>
+                  <td className="p-2 text-zinc-400">{formatTime(schedule.last_run_at)}</td>
+                  <td className="p-2">
+                    <span className={`px-1.5 py-0.5 rounded border text-[10px] ${schedule.enabled ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300" : "border-zinc-600 text-zinc-400"}`}>
+                      {schedule.enabled ? "enabled" : "disabled"}
+                    </span>
+                  </td>
+                  <td className="p-2">
+                    {canWrite && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => toggle(schedule)}
+                          className="rounded border border-zinc-700 px-2 py-1 hover:border-zinc-500"
+                        >
+                          {schedule.enabled ? "Disable" : "Enable"}
+                        </button>
+                        <button
+                          onClick={() => remove(schedule)}
+                          aria-label="Delete schedule"
+                          className="rounded border border-red-500/30 p-1 text-red-300 hover:bg-red-500/10"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -401,14 +745,16 @@ function RunDetail({
         // Non-fatal: detail page still shows steps.
       }
     })();
-  }, [run.id, workspaceId]);
+  }, [run.id, workspaceId, run.status, run.step_count]);
 
   const isWaiting = run.status === "waiting_approval";
   const pendingApproval = approvals.find((a) => a.action === "pending");
+  const resultContent = run.result && typeof run.result.content === "string" ? run.result.content : null;
+  const resultSummary = run.result && typeof run.result.summary === "string" ? run.result.summary : null;
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="rounded-lg border border-zinc-800 bg-zinc-900 p-4">
           <p className="text-xs text-zinc-500 mb-1">Goal</p>
           <p className="text-sm">{run.goal}</p>
@@ -420,35 +766,40 @@ function RunDetail({
           </span>
         </div>
         <div className="rounded-lg border border-zinc-800 bg-zinc-900 p-4">
-          <p className="text-xs text-zinc-500 mb-1">Steps</p>
-          <p className="text-lg font-mono">{run.step_count}</p>
+          <p className="text-xs text-zinc-500 mb-1">Provider / Model</p>
+          <p className="text-sm">{run.provider || "default"} · {run.model || "default"}</p>
         </div>
         <div className="rounded-lg border border-zinc-800 bg-zinc-900 p-4">
-          <p className="text-xs text-zinc-500 mb-1">Tokens</p>
-          <p className="text-lg font-mono">{run.tokens_used}</p>
-        </div>
-        <div className="rounded-lg border border-zinc-800 bg-zinc-900 p-4">
-          <p className="text-xs text-zinc-500 mb-1">Cost (USD)</p>
-          <p className="text-lg font-mono">{run.cost_usd.toFixed(4)}</p>
-        </div>
-        <div className="rounded-lg border border-zinc-800 bg-zinc-900 p-4">
-          <p className="text-xs text-zinc-500 mb-1">Created</p>
-          <p className="text-sm">{formatTime(run.created_at)}</p>
+          <p className="text-xs text-zinc-500 mb-1">Budget</p>
+          <p className="text-xs text-zinc-300">
+            {run.step_count}/{run.max_steps} steps · {run.tokens_used}/{run.max_tokens} tokens
+            {run.max_cost_usd != null ? ` · $${run.cost_usd.toFixed(4)}/$${run.max_cost_usd.toFixed(2)}` : ` · $${run.cost_usd.toFixed(4)}`}
+          </p>
         </div>
       </div>
 
-      {run.error && (
-        <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-4 text-red-300 text-sm">
-          {run.error}
+      {(run.error || resultSummary || resultContent) && (
+        <div className={`rounded-lg border p-4 text-sm ${run.error && run.status !== "completed" ? "border-red-500/30 bg-red-500/10 text-red-300" : "border-zinc-800 bg-zinc-900 text-zinc-200"}`}>
+          <p className="mb-1 text-xs uppercase tracking-wide text-zinc-500">Result</p>
+          {run.error && <p className="mb-2">{run.error}</p>}
+          {resultSummary && <p className="mb-2 text-xs text-zinc-400">{resultSummary}</p>}
+          {resultContent ? (
+            <pre className="whitespace-pre-wrap break-words font-sans text-sm">{resultContent}</pre>
+          ) : run.result && !resultContent ? (
+            <JsonCell value={run.result} />
+          ) : null}
         </div>
       )}
 
       {isWaiting && pendingApproval && canWrite && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4">
           <p className="text-xs text-amber-400 mb-2">Pending tool approval</p>
-          <p className="text-sm mb-3">
+          <p className="text-sm mb-2">
             Tool: <strong>{pendingApproval.tool_name}</strong>
           </p>
+          <div className="mb-3 rounded bg-black/20 p-2 font-mono text-xs text-amber-100">
+            {preview(pendingApproval.tool_args)}
+          </div>
           <div className="flex gap-2">
             <button
               onClick={() => onResume("allow", undefined, pendingApproval.id)}
@@ -472,30 +823,40 @@ function RunDetail({
             <Activity size={14} /> Steps ({run.steps.length})
           </h3>
         </div>
-        <div className="max-h-96 overflow-y-auto">
+        <div className="max-h-96 overflow-auto">
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-zinc-800">
-                <th className="p-2 text-zinc-400">#</th>
-                <th className="p-2 text-zinc-400">Kind</th>
-                <th className="p-2 text-zinc-400">Name</th>
-                <th className="p-2 text-zinc-400">Status</th>
-                <th className="p-2 text-zinc-400">Latency</th>
+                <th className="p-2 text-left text-zinc-400">#</th>
+                <th className="p-2 text-left text-zinc-400">Kind</th>
+                <th className="p-2 text-left text-zinc-400">Name</th>
+                <th className="p-2 text-left text-zinc-400">Status</th>
+                <th className="p-2 text-left text-zinc-400">Input</th>
+                <th className="p-2 text-left text-zinc-400">Tokens / Cost</th>
+                <th className="p-2 text-left text-zinc-400">Latency</th>
+                <th className="p-2 text-left text-zinc-400">Error</th>
               </tr>
             </thead>
             <tbody>
               {run.steps.map((step) => (
-                <tr key={step.id} className="border-b border-zinc-800/50">
+                <tr key={step.id} className="border-b border-zinc-800/50 align-top">
                   <td className="p-2 font-mono text-zinc-500">{step.step_number}</td>
                   <td className="p-2 text-zinc-300">{step.kind}</td>
-                  <td className="p-2 truncate max-w-xs text-zinc-200">{step.name}</td>
+                  <td className="p-2 truncate max-w-xs text-zinc-200" title={step.name}>{step.name}</td>
                   <td className="p-2">
                     <span className={`px-1 py-0.5 rounded text-[10px] border ${statusBadge(step.status)}`}>
                       {step.status}
                     </span>
                   </td>
+                  <td className="p-2"><JsonCell value={step.input} /></td>
+                  <td className="p-2 whitespace-nowrap font-mono text-zinc-500">
+                    {step.tokens_used} / ${step.cost_usd.toFixed(4)}
+                  </td>
                   <td className="p-2 text-zinc-500">
                     {step.latency_ms != null ? step.latency_ms + "ms" : "—"}
+                  </td>
+                  <td className="p-2 text-red-400">
+                    {step.error ? <JsonCell value={step.error} /> : "—"}
                   </td>
                 </tr>
               ))}
@@ -510,20 +871,24 @@ function RunDetail({
             <ShieldCheck size={14} /> Approvals ({approvals.length})
           </h3>
         </div>
-        <div className="max-h-64 overflow-y-auto">
+        <div className="max-h-64 overflow-auto">
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-zinc-800">
-                <th className="p-2 text-zinc-400">Tool</th>
-                <th className="p-2 text-zinc-400">Action</th>
-                <th className="p-2 text-zinc-400">Decided</th>
+                <th className="p-2 text-left text-zinc-400">Tool</th>
+                <th className="p-2 text-left text-zinc-400">Args</th>
+                <th className="p-2 text-left text-zinc-400">Action</th>
+                <th className="p-2 text-left text-zinc-400">Reason</th>
+                <th className="p-2 text-left text-zinc-400">Decided</th>
               </tr>
             </thead>
             <tbody>
               {approvals.map((a) => (
-                <tr key={a.id} className="border-b border-zinc-800/50">
+                <tr key={a.id} className="border-b border-zinc-800/50 align-top">
                   <td className="p-2 text-zinc-200">{a.tool_name}</td>
+                  <td className="p-2"><JsonCell value={a.tool_args} /></td>
                   <td className="p-2 text-zinc-400">{a.action}</td>
+                  <td className="p-2 text-zinc-500">{a.reason ?? "—"}</td>
                   <td className="p-2 text-zinc-500">{formatTime(a.decided_at)}</td>
                 </tr>
               ))}
@@ -538,20 +903,24 @@ function RunDetail({
             <FileText size={14} /> Tool Invocations ({invocations.length})
           </h3>
         </div>
-        <div className="max-h-64 overflow-y-auto">
+        <div className="max-h-64 overflow-auto">
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-zinc-800">
-                <th className="p-2 text-zinc-400">Tool</th>
-                <th className="p-2 text-zinc-400">Approved</th>
-                <th className="p-2 text-zinc-400">Latency</th>
-                <th className="p-2 text-zinc-400">Error</th>
+                <th className="p-2 text-left text-zinc-400">Tool</th>
+                <th className="p-2 text-left text-zinc-400">Args</th>
+                <th className="p-2 text-left text-zinc-400">Result</th>
+                <th className="p-2 text-left text-zinc-400">Approved</th>
+                <th className="p-2 text-left text-zinc-400">Latency</th>
+                <th className="p-2 text-left text-zinc-400">Error</th>
               </tr>
             </thead>
             <tbody>
               {invocations.map((inv) => (
-                <tr key={inv.id} className="border-b border-zinc-800/50">
+                <tr key={inv.id} className="border-b border-zinc-800/50 align-top">
                   <td className="p-2 text-zinc-200">{inv.tool_name}</td>
+                  <td className="p-2"><JsonCell value={inv.tool_args} /></td>
+                  <td className="p-2"><JsonCell value={inv.tool_result} /></td>
                   <td className="p-2 text-zinc-400">{String(inv.approved)}</td>
                   <td className="p-2 text-zinc-500">
                     {inv.latency_ms != null ? inv.latency_ms + "ms" : "—"}
@@ -591,7 +960,7 @@ function RunDetail({
         )}
         <button
           onClick={() => onCancel()}
-          disabled={!canWrite || ["completed", "failed", "cancelled", "rejected"].includes(run.status)}
+          disabled={!canWrite || ["completed", "failed", "cancelled", "rejected", "budget_exhausted"].includes(run.status)}
           className="btn border border-zinc-700 hover:border-zinc-500 disabled:opacity-40"
         >
           Cancel
