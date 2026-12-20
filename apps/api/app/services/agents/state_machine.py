@@ -346,7 +346,10 @@ async def _load_state(
 ) -> AgentState:
     snapshot = await checkpointer.aget_tuple(config)
     if snapshot is not None and snapshot.checkpoint:
-        channel_values = snapshot.checkpoint.get("channel_values", {}) or {}
+        channel_values = dict(snapshot.checkpoint.get("channel_values", {}) or {})
+        # run_id is intentionally not persisted in the checkpoint payload;
+        # restore it from the run being resumed.
+        channel_values.setdefault("run_id", str(run.id))
         try:
             return AgentState(**channel_values)
         except Exception as exc:  # noqa: BLE001 - corrupt checkpoint, fall back
@@ -2004,9 +2007,18 @@ async def replay_agent_run(
     original: AgentRun,
     user_id: uuid.UUID | None,
     settings: Settings | None = None,
+    *,
+    from_checkpoint: int | None = None,
 ) -> AgentRun:
-    """Create a new run that replays ``original`` (replay_of_run_id link)."""
-    return await create_agent_run(
+    """Create a new run that replays ``original`` (replay_of_run_id link).
+
+    With ``from_checkpoint`` the new run is seeded with that 1-based committed
+    checkpoint, so execution branches from recorded state instead of starting
+    over. Prior ``agent_steps`` rows are not copied; the checkpoint
+    carries the message/plan state. Pending approvals and unresolved tool calls
+    are cleared so the branch cannot resume the original run's decisions.
+    """
+    new_run = await create_agent_run(
         session,
         org_id=original.org_id,
         workspace_id=original.workspace_id,
@@ -2027,4 +2039,108 @@ async def replay_agent_run(
         critic_enabled=original.critic_enabled,
         max_attempts=original.max_attempts or 3,
     )
+    if from_checkpoint is not None:
+        await _seed_replay_checkpoint(session, original, new_run, from_checkpoint)
+    return new_run
+
+
+def _trim_unresolved_tool_turn(state: AgentState) -> None:
+    """Drop an assistant tool-call turn that has unanswered tool calls."""
+    messages = state.messages
+    last_assistant = None
+    for index in range(len(messages) - 1, -1, -1):
+        if messages[index].get("role") == "assistant":
+            last_assistant = index
+            break
+    if last_assistant is None:
+        return
+    calls = messages[last_assistant].get("tool_calls") or []
+    if not calls:
+        return
+    answered = {
+        message.get("tool_call_id")
+        for message in messages[last_assistant + 1 :]
+        if message.get("role") == "tool"
+    }
+    if any(call.get("id") not in answered for call in calls):
+        del messages[last_assistant:]
+
+
+async def _seed_replay_checkpoint(
+    session: AsyncSession,
+    original: AgentRun,
+    new_run: AgentRun,
+    from_checkpoint: int,
+) -> None:
+    """Copy the ``from_checkpoint``-th committed checkpoint (1-based)."""
+    from app.services.agents.models import AgentCheckpoint
+
+    source_saver = DbCheckpointSaver(
+        get_session_factory(), original.org_id, session=session
+    )
+    rows = list(
+        (
+            await session.execute(
+                select(AgentCheckpoint)
+                .where(
+                    AgentCheckpoint.thread_id == str(original.id),
+                    AgentCheckpoint.checkpoint_ns == "",
+                )
+                .order_by(AgentCheckpoint.created_at, AgentCheckpoint.checkpoint_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if from_checkpoint < 1 or from_checkpoint > len(rows):
+        raise ConflictError(
+            f"No checkpoint #{from_checkpoint} exists for this run "
+            f"({len(rows)} committed checkpoint(s))."
+        )
+    selected = rows[from_checkpoint - 1]
+
+    source = await source_saver.aget_tuple(
+        {
+            "configurable": {
+                "thread_id": str(original.id),
+                "checkpoint_ns": "",
+                "checkpoint_id": selected.checkpoint_id,
+                "org_id": str(original.org_id),
+            }
+        }
+    )
+    if source is None or not source.checkpoint:
+        raise ConflictError("The selected checkpoint could not be loaded.")
+    values = dict(source.checkpoint.get("channel_values", {}) or {})
+    values["run_id"] = str(new_run.id)
+    try:
+        state = AgentState(**values)
+    except Exception as exc:  # noqa: BLE001 - incompatible/corrupt checkpoint
+        raise ConflictError("The selected checkpoint cannot be replayed.") from exc
+
+    state.run_id = new_run.id
+    state.org_id = new_run.org_id
+    state.workspace_id = new_run.workspace_id
+    state.user_id = new_run.user_id
+    state.status = "pending"
+    state.started_at = None
+    state.completed_at = None
+    state.error = None
+    state.cancelled = False
+    state.result = None
+    state.current_step = None
+    state.conversation_linked = False
+    _clear_pending_approval(state)
+    _trim_unresolved_tool_turn(state)
+
+    context = dict(new_run.context or {})
+    context["replay_from_checkpoint"] = from_checkpoint
+    context["replay_source_run_id"] = str(original.id)
+    new_run.context = context
+
+    destination = DbCheckpointSaver(
+        get_session_factory(), new_run.org_id, session=session
+    )
+    await _save_checkpoint(destination, _checkpoint_config(new_run), state)
+    await session.flush()
 

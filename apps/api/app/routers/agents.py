@@ -763,7 +763,13 @@ async def replay_run(
     if not original:
         raise HTTPException(status_code=404, detail="Agent run not found")
 
-    new_run = await replay_agent_run(db, original, context.user.id, settings)
+    new_run = await replay_agent_run(
+        db,
+        original,
+        context.user.id,
+        settings,
+        from_checkpoint=payload.from_checkpoint if payload else None,
+    )
     await db.commit()
 
     audit_event(
@@ -773,7 +779,11 @@ async def replay_run(
         actor_id=context.user.id,
         target_type="agent_run",
         target_id=str(new_run.id),
-        meta={"replay_of_run_id": str(run_id), "reason": (payload.reason if payload else None)},
+        meta={
+            "replay_of_run_id": str(run_id),
+            "reason": payload.reason if payload else None,
+            "from_checkpoint": payload.from_checkpoint if payload else None,
+        },
     )
     await db.commit()
     return new_run

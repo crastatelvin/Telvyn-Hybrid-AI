@@ -2162,6 +2162,97 @@ class TestAgentAPI:
         )
         assert invalid.status_code == 422
 
+    async def test_replay_from_checkpoint_branches_state(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        from app.services.providers.base import CompletionResult, ToolCall
+
+        original_turns = {"n": 0}
+
+        class _OriginalProvider:
+            supports_tools = True
+
+            async def complete_with_tools(
+                self, messages, tools, model, *, max_tokens, temperature
+            ):
+                original_turns["n"] += 1
+                if original_turns["n"] == 1:
+                    return CompletionResult(
+                        content="",
+                        tool_calls=[
+                            ToolCall(
+                                id="call_1",
+                                name="graph_query",
+                                arguments={"action": "search", "query": "deploy"},
+                            )
+                        ],
+                    )
+                return CompletionResult(content="Original final.", tool_calls=[])
+
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider",
+            lambda *a, **k: _OriginalProvider(),
+        )
+        create = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={"agent_type": "general", "goal": "Branch me"},
+            headers=auth_headers,
+        )
+        run_id = create.json()["id"]
+        executed = await client.post(
+            f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert executed.status_code == 200, executed.text
+        assert executed.json()["status"] == "completed"
+
+        replay = await client.post(
+            f"/api/v1/agents/runs/{run_id}/replay?workspace_id={workspace_id}",
+            json={"from_checkpoint": 1, "reason": "branch after the tool"},
+            headers=auth_headers,
+        )
+        assert replay.status_code == 201, replay.text
+        replay_id = replay.json()["id"]
+        assert replay.json()["replay_of_run_id"] == run_id
+        assert replay.json()["context"]["replay_from_checkpoint"] == 1
+
+        class _BranchProvider:
+            supports_tools = True
+
+            async def complete_with_tools(
+                self, messages, tools, model, *, max_tokens, temperature
+            ):
+                return CompletionResult(content="Branched final.", tool_calls=[])
+
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider",
+            lambda *a, **k: _BranchProvider(),
+        )
+        branch = await client.post(
+            f"/api/v1/agents/runs/{replay_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert branch.status_code == 200, branch.text
+        assert branch.json()["status"] == "completed"
+        assert branch.json()["result"]["content"] == "Branched final."
+        contents = [
+            str(message.get("content"))
+            for message in branch.json()["state"]["messages"]
+        ]
+        assert "Original final." not in contents
+        assert any("graph_query" in content for content in contents)
+
+        invalid = await client.post(
+            f"/api/v1/agents/runs/{run_id}/replay?workspace_id={workspace_id}",
+            json={"from_checkpoint": 99},
+            headers=auth_headers,
+        )
+        assert invalid.status_code == 409
+
     async def test_viewer_cannot_create_or_execute_runs(
         self,
         client: httpx.AsyncClient,

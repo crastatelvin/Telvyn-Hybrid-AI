@@ -280,6 +280,14 @@ class AgentScheduleOut(BaseModel):
 class AgentReplayRequest(BaseModel):
     """Create a replay run of an existing run."""
     reason: str | None = Field(default=None, max_length=2000)
+    from_checkpoint: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Branch from this 1-based committed checkpoint ordinal instead of "
+            "starting fresh"
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------

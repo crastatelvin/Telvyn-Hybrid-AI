@@ -405,6 +405,7 @@ export type AgentCancelRequest = {
 
 export type AgentReplayRequest = {
   reason?: string;
+  from_checkpoint?: number | null;
 };
 
 export type AgentMemory = {

@@ -279,11 +279,16 @@ export default function RunsPage() {
     }
   }
 
-  async function replayRun(runId: string, reason?: string) {
+  async function replayRun(runId: string, reason?: string, fromCheckpoint?: number) {
     setError(null);
     try {
-      await api.agentRunReplay(runId, workspaceId, { reason });
-      setNotice("Run replayed.");
+      await api.agentRunReplay(runId, workspaceId, {
+        reason,
+        from_checkpoint: fromCheckpoint ?? null,
+      });
+      setNotice(
+        fromCheckpoint ? `Run branched from checkpoint ${fromCheckpoint}.` : "Run replayed.",
+      );
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to replay run.");
@@ -480,7 +485,7 @@ export default function RunsPage() {
             onExecute={() => executeRun(detail.id)}
             onResume={(action, reason, approvalId) => resumeRun(detail.id, action, reason, approvalId)}
             onCancel={(reason) => cancelRun(detail.id, reason)}
-            onReplay={(reason) => replayRun(detail.id, reason)}
+            onReplay={(reason, fromCheckpoint) => replayRun(detail.id, reason, fromCheckpoint)}
             canWrite={canWrite}
           />
         ) : (
@@ -1239,11 +1244,12 @@ function RunDetail({
   onExecute: () => void;
   onResume: (action: "allow" | "deny", reason?: string, approvalId?: string) => void;
   onCancel: (reason?: string) => void;
-  onReplay: (reason?: string) => void;
+  onReplay: (reason?: string, fromCheckpoint?: number) => void;
   canWrite: boolean;
 }) {
   const [approvals, setApprovals] = useState<AgentApproval[]>([]);
   const [invocations, setInvocations] = useState<AgentToolInvocation[]>([]);
+  const [branchCheckpoint, setBranchCheckpoint] = useState("");
 
   useEffect(() => {
     (async () => {
@@ -1534,8 +1540,22 @@ function RunDetail({
         >
           Cancel
         </button>
+        <input
+          type="number"
+          min={1}
+          placeholder="cp #"
+          aria-label="Branch from checkpoint"
+          value={branchCheckpoint}
+          onChange={(e) => setBranchCheckpoint(e.target.value)}
+          className="w-20 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs"
+        />
         <button
-          onClick={() => onReplay()}
+          onClick={() =>
+            onReplay(
+              undefined,
+              branchCheckpoint.trim() ? Number(branchCheckpoint) : undefined,
+            )
+          }
           disabled={!canWrite}
           className="btn border border-zinc-700 hover:border-zinc-500 disabled:opacity-40"
         >
