@@ -2048,6 +2048,104 @@ class TestAgentAPI:
         assert blocked and blocked[0]["status"] == "failed"
         assert "not allowed" in (blocked[0]["error"] or "")
 
+    async def test_output_schema_validation_loop(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        from app.services.providers.base import CompletionResult
+
+        answers = ["not json", '{"answer": 5}', '```json\n{"answer": "ok"}\n```']
+
+        class _Provider:
+            supports_tools = True
+
+            async def complete_with_tools(
+                self, messages, tools, model, *, max_tokens, temperature
+            ):
+                return CompletionResult(content=answers.pop(0), tool_calls=[])
+
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider",
+            lambda *a, **k: _Provider(),
+        )
+        create = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={
+                "agent_type": "general",
+                "goal": "Return structured data",
+                "output_schema": {
+                    "type": "object",
+                    "properties": {"answer": {"type": "string"}},
+                    "required": ["answer"],
+                    "additionalProperties": False,
+                },
+            },
+            headers=auth_headers,
+        )
+        assert create.status_code == 201, create.text
+        run_id = create.json()["id"]
+        executed = await client.post(
+            f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert executed.status_code == 200, executed.text
+        assert executed.json()["status"] == "completed", executed.text
+        assert executed.json()["result"]["structured"] == {"answer": "ok"}
+        assert executed.json()["state"]["output_attempts"] == 2
+
+    async def test_output_schema_exhausts_attempts(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        from app.services.providers.base import CompletionResult
+
+        class _Provider:
+            supports_tools = True
+
+            async def complete_with_tools(
+                self, messages, tools, model, *, max_tokens, temperature
+            ):
+                return CompletionResult(content="never valid", tool_calls=[])
+
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider",
+            lambda *a, **k: _Provider(),
+        )
+        create = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={
+                "agent_type": "general",
+                "goal": "Fail structured",
+                "output_schema": {"type": "object", "required": ["answer"]},
+            },
+            headers=auth_headers,
+        )
+        run_id = create.json()["id"]
+        executed = await client.post(
+            f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert executed.status_code == 200, executed.text
+        assert executed.json()["status"] == "failed"
+        assert "output_schema" in (executed.json()["error"] or "")
+
+        invalid = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={
+                "agent_type": "general",
+                "goal": "Bad schema",
+                "output_schema": {"type": "array"},
+            },
+            headers=auth_headers,
+        )
+        assert invalid.status_code == 422
+
     async def test_viewer_cannot_create_or_execute_runs(
         self,
         client: httpx.AsyncClient,

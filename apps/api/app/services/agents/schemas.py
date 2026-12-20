@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class AgentRunCreate(BaseModel):
@@ -25,6 +25,21 @@ class AgentRunCreate(BaseModel):
     requires_approval: bool = False
     planning_enabled: bool = False
     critic_enabled: bool = False
+    output_schema: dict[str, Any] | None = None
+
+    @field_validator("output_schema")
+    @classmethod
+    def _validate_output_schema(
+        cls, value: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise ValueError("output_schema must be a JSON schema object")
+        schema_type = value.get("type")
+        if schema_type is not None and schema_type != "object":
+            raise ValueError("output_schema must describe a JSON object")
+        return value
 
 
 class AgentRunUpdate(BaseModel):

@@ -126,6 +126,9 @@ class AgentState(BaseModel):
     plan: str | None = None
     reflections: list[str] = Field(default_factory=list)
     critic_rounds: int = 0
+    # Optional structured final answer (JSON schema from run.context)
+    output_schema: dict[str, Any] | None = None
+    output_attempts: int = 0
 
     # Current tool step being executed
     current_step: dict[str, Any] | None = None
@@ -412,6 +415,8 @@ async def _hydrate_initial_state(
 
 
 def _initial_state(run: AgentRun) -> AgentState:
+    context = run.context if isinstance(run.context, dict) else {}
+    output_schema = context.get("output_schema")
     return AgentState(
         run_id=run.id,
         org_id=run.org_id,
@@ -428,6 +433,7 @@ def _initial_state(run: AgentRun) -> AgentState:
         max_tokens=run.max_tokens,
         max_cost_usd=run.max_cost_usd,
         requires_approval=run.requires_approval,
+        output_schema=output_schema if isinstance(output_schema, dict) else None,
         started_at=utcnow(),
         status="running",
     )
@@ -698,6 +704,79 @@ def _track_usage(
     state.tokens_used += tokens
     state.cost_usd += cost
     return tokens, cost
+
+
+def _parse_structured_output(answer: str) -> tuple[Any, str | None]:
+    """Parse a final answer as JSON, tolerating a single Markdown fence."""
+    text = (answer or "").strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    try:
+        return json.loads(text), None
+    except ValueError as exc:
+        return None, f"Final answer is not valid JSON: {exc}"
+
+
+def _validate_output_schema(
+    value: Any, schema: dict[str, Any], path: str = "$"
+) -> list[str]:
+    """Validate a JSON value against the supported JSON-schema subset.
+
+    Supports type, enum, required, properties, additionalProperties=false,
+    items, min/max length, and minimum/maximum.
+    """
+    errors: list[str] = []
+    expected = schema.get("type")
+    python_types: dict[str, Any] = {
+        "object": dict,
+        "array": list,
+        "string": str,
+        "integer": int,
+        "number": (int, float),
+        "boolean": bool,
+        "null": type(None),
+    }
+    if expected:
+        names = expected if isinstance(expected, list) else [expected]
+        allowed = tuple(python_types[name] for name in names if name in python_types)
+        if allowed and (
+            not isinstance(value, allowed)
+            or (isinstance(value, bool) and "integer" in names or isinstance(value, bool) and "number" in names)
+        ):
+            return [f"{path}: expected {'/'.join(names)}"]
+    if "enum" in schema and value not in schema["enum"]:
+        errors.append(f"{path}: must be one of {schema['enum']}")
+    if isinstance(value, dict):
+        for key in schema.get("required") or []:
+            if key not in value:
+                errors.append(f"{path}: missing required property '{key}'")
+        properties = schema.get("properties") or {}
+        for key, subschema in properties.items():
+            if key in value and isinstance(subschema, dict):
+                errors.extend(_validate_output_schema(value[key], subschema, f"{path}.{key}"))
+        if schema.get("additionalProperties") is False:
+            for key in value:
+                if key not in properties:
+                    errors.append(f"{path}: unexpected property '{key}'")
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for index, item in enumerate(value):
+            errors.extend(_validate_output_schema(item, schema["items"], f"{path}[{index}]"))
+    if isinstance(value, str):
+        if "minLength" in schema and len(value) < schema["minLength"]:
+            errors.append(f"{path}: shorter than minLength {schema['minLength']}")
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            errors.append(f"{path}: longer than maxLength {schema['maxLength']}")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if "minimum" in schema and value < schema["minimum"]:
+            errors.append(f"{path}: below minimum {schema['minimum']}")
+        if "maximum" in schema and value > schema["maximum"]:
+            errors.append(f"{path}: above maximum {schema['maximum']}")
+    return errors
 
 
 async def _sync_next_step_number(session: AsyncSession, run_id: uuid.UUID, state: AgentState) -> None:
@@ -1296,6 +1375,40 @@ async def _run_agent_loop(
             # --- No tool calls => final answer ------------------------------
             if not result.tool_calls:
                 answer = result.content or ""
+                structured: Any = None
+                has_structured = False
+                if state.output_schema is not None:
+                    parsed, parse_error = _parse_structured_output(answer)
+                    errors = (
+                        [parse_error]
+                        if parse_error is not None
+                        else _validate_output_schema(parsed, state.output_schema)
+                    )
+                    if errors:
+                        state.output_attempts += 1
+                        if state.output_attempts <= 2:
+                            state.messages.append(
+                                {
+                                    "role": "system",
+                                    "content": (
+                                        "Your final answer must be valid JSON matching the "
+                                        "required schema. Problems:\n- "
+                                        + "\n- ".join(errors[:10])
+                                        + "\nReply with only the corrected JSON."
+                                    ),
+                                }
+                            )
+                            await commit_super_step()
+                            continue
+                        state.status = "failed"
+                        state.error = (
+                            "Final answer did not satisfy output_schema: "
+                            + "; ".join(errors[:5])
+                        )
+                        state.completed_at = utcnow()
+                        break
+                    structured = parsed
+                    has_structured = True
                 if run.critic_enabled and state.critic_rounds < settings.agent_critic_rounds:
                     verdict = await _auxiliary_llm_call(
                         session,
@@ -1329,6 +1442,8 @@ async def _run_agent_loop(
                     "tokens_used": state.tokens_used,
                     "cost_usd": state.cost_usd,
                 }
+                if has_structured:
+                    state.result["structured"] = structured
                 state.completed_at = utcnow()
                 break
 

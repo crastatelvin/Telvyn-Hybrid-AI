@@ -272,6 +272,8 @@ async def create_run(
     profile = await _resolve_profile(db, context, payload.profile_id)
     overrides = _profile_overrides(payload, profile)
     run_context = dict(payload.context or {})
+    if payload.output_schema is not None:
+        run_context["output_schema"] = payload.output_schema
     if profile is not None:
         # Snapshot the profile into the run so later edits cannot change an
         # already-created (or replayed) run.
