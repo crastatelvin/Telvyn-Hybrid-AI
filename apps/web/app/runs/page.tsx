@@ -1,11 +1,12 @@
 "use client";
 
-import { Activity, CalendarClock, FileText, Link2, Loader2, Play, Plus, ShieldCheck, Trash2, X } from "lucide-react";
+import { Activity, Brain, CalendarClock, FileText, Link2, Loader2, Play, Plus, ShieldCheck, Trash2, X } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type {
   AgentApproval,
+  AgentMemory,
   AgentRun,
   AgentRunDetail,
   AgentSchedule,
@@ -65,6 +66,7 @@ export default function RunsPage() {
   const [workspaceId, setWorkspaceId] = useState("");
   const [runs, setRuns] = useState<AgentRun[]>([]);
   const [schedules, setSchedules] = useState<AgentSchedule[]>([]);
+  const [memories, setMemories] = useState<AgentMemory[]>([]);
   const [providers, setProviders] = useState<ProviderOption[]>([]);
   const [detail, setDetail] = useState<AgentRunDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -95,12 +97,14 @@ export default function RunsPage() {
     if (!workspaceId) return;
     setLoading(true);
     try {
-      const [rows, scheduleRows] = await Promise.all([
+      const [rows, scheduleRows, memoryRows] = await Promise.all([
         api.agentRuns(workspaceId, { limit: 50 }),
         api.agentSchedules(workspaceId),
+        api.agentMemories(workspaceId),
       ]);
       setRuns(rows);
       setSchedules(scheduleRows);
+      setMemories(memoryRows);
       if (viewDetail) {
         await loadDetail(activeRunId);
       } else {
@@ -410,6 +414,16 @@ export default function RunsPage() {
               onReplay={replayRun}
               canWrite={canWrite}
             />
+            <MemoriesPanel
+              memories={memories}
+              workspaceId={workspaceId}
+              canWrite={canWrite}
+              currentUserId={me?.user.id ?? ""}
+              canAdmin={["owner", "admin"].includes(activeRole)}
+              onChanged={load}
+              onError={setError}
+              onNotice={setNotice}
+            />
             <SchedulesPanel
               schedules={schedules}
               workspaceId={workspaceId}
@@ -535,6 +549,189 @@ function RunList({
         </tbody>
       </table>
     </div>
+  );
+}
+
+function MemoriesPanel({
+  memories,
+  workspaceId,
+  canWrite,
+  currentUserId,
+  canAdmin,
+  onChanged,
+  onError,
+  onNotice,
+}: {
+  memories: AgentMemory[];
+  workspaceId: string;
+  canWrite: boolean;
+  currentUserId: string;
+  canAdmin: boolean;
+  onChanged: () => Promise<void>;
+  onError: (message: string) => void;
+  onNotice: (message: string) => void;
+}) {
+  const [content, setContent] = useState("");
+  const [scope, setScope] = useState<"user" | "workspace">("workspace");
+  const [kind, setKind] = useState<"fact" | "preference" | "entity">("fact");
+  const [key, setKey] = useState("");
+  const [ttlDays, setTtlDays] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function createMemory() {
+    if (!content.trim() || !workspaceId) return;
+    setBusy(true);
+    try {
+      await api.agentMemoryCreate(workspaceId, {
+        content: content.trim(),
+        scope,
+        kind,
+        key: key.trim() || null,
+        ttl_days: ttlDays.trim() ? Number(ttlDays) : null,
+      });
+      setContent("");
+      setKey("");
+      setTtlDays("");
+      onNotice("Memory saved with your consent.");
+      await onChanged();
+    } catch (err) {
+      onError(err instanceof ApiError ? err.message : "Failed to save memory.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeMemory(memory: AgentMemory) {
+    if (!confirm("Delete this memory permanently?")) return;
+    try {
+      await api.agentMemoryDelete(memory.id, workspaceId);
+      onNotice("Memory deleted.");
+      await onChanged();
+    } catch (err) {
+      onError(err instanceof ApiError ? err.message : "Failed to delete memory.");
+    }
+  }
+
+  function canDelete(memory: AgentMemory): boolean {
+    if (!canWrite) return false;
+    if (memory.scope === "user" && memory.user_id !== currentUserId && !canAdmin) return false;
+    return true;
+  }
+
+  return (
+    <section className="mt-8">
+      <div className="mb-3 flex items-center gap-2">
+        <Brain size={16} className="text-zinc-400" />
+        <h2 className="text-lg font-semibold">Memories ({memories.length})</h2>
+      </div>
+      <p className="mb-3 text-xs text-zinc-500">
+        Memories are only saved when you add one here or approve a remember tool call. Agents recall
+        visible memories as untrusted context; deleting a memory removes it immediately. Conversation
+        summaries are created automatically every few messages.
+      </p>
+      {canWrite && (
+        <div className="mb-3 flex flex-wrap items-end gap-2 rounded-lg border border-zinc-800 bg-zinc-900/50 p-3">
+          <input
+            className="min-w-[220px] flex-1 rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-sm focus:outline-none focus:border-brand-500"
+            placeholder="Fact, preference, or entity note to remember…"
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+          />
+          <select
+            aria-label="Memory scope"
+            value={scope}
+            onChange={(e) => setScope(e.target.value as "user" | "workspace")}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs"
+          >
+            <option value="workspace">Workspace</option>
+            <option value="user">Only me</option>
+          </select>
+          <select
+            aria-label="Memory kind"
+            value={kind}
+            onChange={(e) => setKind(e.target.value as "fact" | "preference" | "entity")}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs"
+          >
+            <option value="fact">Fact</option>
+            <option value="preference">Preference</option>
+            <option value="entity">Entity</option>
+          </select>
+          <input
+            className="w-32 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs"
+            placeholder="Key (optional)"
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+          />
+          <label className="text-xs text-zinc-400">
+            TTL days
+            <input
+              type="number"
+              min={1}
+              max={3650}
+              placeholder="default"
+              value={ttlDays}
+              onChange={(e) => setTtlDays(e.target.value)}
+              className="ml-1 w-20 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5"
+            />
+          </label>
+          <button
+            onClick={createMemory}
+            disabled={busy || !content.trim() || !workspaceId}
+            className="btn disabled:opacity-50"
+          >
+            {busy ? <Loader2 className="w-4 h-4" /> : <Plus size={14} />} Save memory
+          </button>
+        </div>
+      )}
+      {memories.length === 0 ? (
+        <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-6 text-center text-sm text-zinc-500">
+          No memories stored yet.
+        </div>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-900/50">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-zinc-800 bg-zinc-900">
+                <th className="p-2 font-medium text-zinc-400">Content</th>
+                <th className="p-2 font-medium text-zinc-400">Scope</th>
+                <th className="p-2 font-medium text-zinc-400">Kind</th>
+                <th className="p-2 font-medium text-zinc-400">Key</th>
+                <th className="p-2 font-medium text-zinc-400">Source</th>
+                <th className="p-2 font-medium text-zinc-400">Expires</th>
+                <th className="p-2 font-medium text-zinc-400">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-800">
+              {memories.map((memory) => (
+                <tr key={memory.id}>
+                  <td className="max-w-md whitespace-pre-wrap break-words p-2 text-zinc-200">
+                    {memory.content.length > 400 ? memory.content.slice(0, 400) + "…" : memory.content}
+                  </td>
+                  <td className="p-2 text-zinc-400">{memory.scope}</td>
+                  <td className="p-2 text-zinc-400">{memory.kind}</td>
+                  <td className="p-2 font-mono text-zinc-500">{memory.key ?? "—"}</td>
+                  <td className="p-2 text-zinc-500">{memory.source}</td>
+                  <td className="p-2 text-zinc-500">{formatTime(memory.expires_at)}</td>
+                  <td className="p-2">
+                    {canDelete(memory) ? (
+                      <button
+                        onClick={() => removeMemory(memory)}
+                        aria-label="Delete memory"
+                        className="rounded border border-red-500/30 p-1 text-red-300 hover:bg-red-500/10"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    ) : (
+                      <span className="text-zinc-600">—</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
 

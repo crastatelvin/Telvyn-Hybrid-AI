@@ -153,3 +153,64 @@ async def test_tenant_isolation_is_enforced_by_postgres(pg_stack):
     response = await client_b.get(f"/api/v1/documents/{doc_b_id}")
     assert response.status_code == 200
     assert response.json()["id"] == str(doc_b_id)
+
+
+async def test_agent_memory_isolation_is_enforced(pg_stack):
+    app, client_a, client_b = pg_stack
+    suffix = uuid.uuid4().hex[:8]
+    reg_a = await register(client_a, email=f"rls-mem-a-{suffix}@example.com")
+    reg_b = await register(client_b, email=f"rls-mem-b-{suffix}@example.com")
+    org_a, org_b = uuid.UUID(reg_a["active_org_id"]), uuid.UUID(reg_b["active_org_id"])
+    user_a = uuid.UUID(reg_a["user"]["id"])
+    ws_a = await _create_workspace(client_a, "A memory workspace")
+    ws_b = await _create_workspace(client_b, "B memory workspace")
+
+    created = await client_a.post(
+        f"/api/v1/agents/memories?workspace_id={ws_a}",
+        json={"content": "tenant-a private deployment note", "scope": "workspace"},
+        headers=csrf_headers(client_a),
+    )
+    assert created.status_code == 201, created.text
+    memory_id = uuid.UUID(created.json()["id"])
+
+    listing = await client_b.get(
+        f"/api/v1/agents/memories?workspace_id={ws_b}",
+        headers=csrf_headers(client_b),
+    )
+    assert listing.status_code == 200
+    assert listing.json() == []
+
+    denied = await client_b.delete(
+        f"/api/v1/agents/memories/{memory_id}?workspace_id={ws_b}",
+        headers=csrf_headers(client_b),
+    )
+    assert denied.status_code == 404
+
+    cross = await client_b.get(
+        f"/api/v1/agents/memories?workspace_id={ws_a}",
+        headers=csrf_headers(client_b),
+    )
+    assert cross.status_code in (403, 404)
+
+    from app.services.agents.models import AgentMemory
+
+    sessionmaker = app.state.sessionmaker
+    async with tenant_scope(org_id=org_a, user_id=user_a), sessionmaker() as session:
+        rows = (await session.execute(select(AgentMemory))).scalars().all()
+        assert [row.id for row in rows] == [memory_id]
+
+    async with tenant_scope(org_id=org_b), sessionmaker() as session:
+        assert (await session.execute(select(AgentMemory))).scalars().all() == []
+        session.add(
+            AgentMemory(
+                org_id=org_a,
+                workspace_id=uuid.UUID(ws_b),
+                scope="workspace",
+                kind="fact",
+                content="cross tenant insert",
+                source="user",
+            )
+        )
+        with pytest.raises(DBAPIError):
+            await session.flush()
+        await session.rollback()

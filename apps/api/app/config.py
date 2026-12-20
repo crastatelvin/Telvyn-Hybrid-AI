@@ -121,6 +121,15 @@ class Settings(BaseSettings):
     # /execute returns immediately; the caller polls GET /agents/runs/{id}.
     agent_async_execution: bool = Field(False, alias="TELVYN_AGENT_ASYNC_EXECUTION")
     agent_rate_limit_per_5m: int = Field(30, alias="TELVYN_AGENT_RATE_LIMIT_PER_5M")
+    # Agent memory, conversation linkage, and retention.
+    agent_memory_ttl_days: int = Field(90, ge=0, alias="TELVYN_AGENT_MEMORY_TTL_DAYS")
+    agent_memory_recall_limit: int = Field(8, ge=1, le=50, alias="TELVYN_AGENT_MEMORY_RECALL_LIMIT")
+    agent_conversation_history_messages: int = Field(
+        20, ge=0, le=100, alias="TELVYN_AGENT_CONVERSATION_HISTORY_MESSAGES"
+    )
+    agent_conversation_summary_every: int = Field(
+        20, ge=4, le=500, alias="TELVYN_AGENT_CONVERSATION_SUMMARY_EVERY"
+    )
 
     # Web search (SearXNG JSON API)
     searxng_url: str = Field("", alias="SEARXNG_URL")

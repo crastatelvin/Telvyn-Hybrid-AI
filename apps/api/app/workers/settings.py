@@ -15,7 +15,7 @@ from app.config import Settings
 from app.db import create_engine, create_sessionmaker, set_session_factory, tenant_scope, utcnow
 from app.models import AuditLog, DocumentVersion, Membership, User, UserSession
 from app.services.agents.dispatch import enqueue_agent_run
-from app.services.agents.models import AgentRun, AgentSchedule
+from app.services.agents.models import AgentMemory, AgentRun, AgentSchedule
 from app.services.agents.state_machine import create_agent_run, run_agent_step
 from app.services.rag.embeddings import get_embedder
 from app.services.rag.ingest import process_version
@@ -46,10 +46,10 @@ async def cleanup_sessions(ctx: dict[str, Any]) -> int:
 
 
 async def purge_expired(ctx: dict[str, Any]) -> dict[str, int]:
-    """Retention job: delete audit logs past the configured retention window."""
+    """Retention job: purge expired audit logs and agent memories."""
     settings = ctx["settings"]
     sessionmaker = ctx["sessionmaker"]
-    removed = {"audit_logs": 0}
+    removed = {"audit_logs": 0, "agent_memories": 0}
     if settings.audit_retention_days > 0:
         cutoff = utcnow() - timedelta(days=settings.audit_retention_days)
         async with tenant_scope(system=True):
@@ -57,6 +57,16 @@ async def purge_expired(ctx: dict[str, Any]) -> dict[str, int]:
                 result = await session.execute(delete(AuditLog).where(AuditLog.created_at < cutoff))
                 await session.commit()
                 removed["audit_logs"] = result.rowcount or 0
+    async with tenant_scope(system=True):
+        async with sessionmaker() as session:
+            result = await session.execute(
+                delete(AgentMemory).where(
+                    AgentMemory.expires_at.is_not(None),
+                    AgentMemory.expires_at < utcnow(),
+                )
+            )
+            await session.commit()
+            removed["agent_memories"] = result.rowcount or 0
     logger.info("retention purge removed %s", removed)
     return removed
 

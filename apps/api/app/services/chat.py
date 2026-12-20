@@ -20,6 +20,7 @@ from app.db import TenantContext, tenant_context, utcnow
 from app.errors import AppError, ProviderError
 from app.models import Conversation, Message, ProviderCredential, UsageEvent
 from app.schemas import MessageOut
+from app.services.agents.memory import maybe_summarize_conversation
 from app.services.agents.untrusted import wrap_untrusted
 from app.services.crypto import SecretBox, SecretBoxError
 from app.services.graph.retrieval import retrieve_graph_context
@@ -246,6 +247,7 @@ def sse(event: str, data: dict[str, Any]) -> str:
 async def _persist_reply(
     sessionmaker: async_sessionmaker[AsyncSession],
     *,
+    settings: Settings,
     org_id: uuid.UUID,
     workspace_id: uuid.UUID,
     conversation_id: uuid.UUID,
@@ -293,6 +295,18 @@ async def _persist_reply(
         conversation = await session.get(Conversation, conversation_id)
         if conversation is not None:
             conversation.updated_at = utcnow()
+        try:
+            async with session.begin_nested():
+                await maybe_summarize_conversation(
+                    session,
+                    settings,
+                    org_id=org_id,
+                    workspace_id=workspace_id,
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                )
+        except Exception:  # noqa: BLE001 - reply persistence must not fail on memory summaries
+            logger.warning("conversation summary failed", exc_info=True)
         await session.commit()
         await session.refresh(message)
         usage_payload = {
@@ -454,6 +468,7 @@ async def _stream_chat_events(
     try:
         message, usage_payload = await _persist_reply(
             sessionmaker,
+            settings=settings,
             org_id=conversation.org_id,
             workspace_id=conversation.workspace_id,
             conversation_id=conversation.id,

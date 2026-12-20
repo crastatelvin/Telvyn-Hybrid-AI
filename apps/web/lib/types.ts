@@ -376,3 +376,21 @@ export type AgentCancelRequest = {
 export type AgentReplayRequest = {
   reason?: string;
 };
+
+export type AgentMemory = {
+  id: string;
+  org_id: string;
+  workspace_id: string;
+  user_id: string | null;
+  conversation_id: string | null;
+  run_id: string | null;
+  graph_entity_id: string | null;
+  scope: "user" | "workspace" | "conversation";
+  kind: "fact" | "preference" | "summary" | "entity";
+  key: string | null;
+  content: string;
+  source: string;
+  created_at: string;
+  updated_at: string;
+  expires_at: string | null;
+};

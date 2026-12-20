@@ -25,8 +25,16 @@ from app.config import Settings, get_settings
 from app.db import utcnow
 from app.errors import AppError, NotFoundError
 from app.models import Document, DocumentVersion, User
+from app.services.agents.memory import (
+    MEMORY_KINDS,
+    graph_entity_exists,
+    recall_memories,
+    save_memory,
+    serialize_memory,
+)
 from app.services.agents.models import (
     AgentApproval,
+    AgentMemory,
     AgentRun,
     AgentSchedule,
     AgentStep,
@@ -34,6 +42,7 @@ from app.services.agents.models import (
 )
 from app.services.agents.sandbox import run_python_code
 from app.services.agents.untrusted import wrap_tool_result
+from app.services.audit import record_audit
 
 MAX_SOURCE_CHARS = 200_000
 MAX_TOOL_RESULT_CHARS = 200_000
@@ -926,6 +935,333 @@ class ScheduleTaskTool(BaseTool):
         }
 
 
+class RememberTool(BaseTool):
+    """Explicitly save a user or workspace memory (approval required)."""
+
+    name = "remember"
+    description = (
+        "Save an explicit fact or preference to memory for later runs. "
+        "Use scope='user' for personal preferences and scope='workspace' for "
+        "shared workspace knowledge. Requires human approval."
+    )
+    risk = "medium"
+    requires_approval = True
+    allowed_roles = {"owner", "admin", "member"}
+    config_schema = {
+        "type": "object",
+        "properties": {
+            "content": {"type": "string", "description": "Memory text to store"},
+            "scope": {
+                "type": "string",
+                "enum": ["user", "workspace"],
+                "default": "workspace",
+            },
+            "kind": {
+                "type": "string",
+                "enum": ["fact", "preference", "entity"],
+                "default": "fact",
+            },
+            "key": {
+                "type": "string",
+                "description": "Optional stable key to update an existing memory",
+            },
+            "graph_entity_id": {
+                "type": "string",
+                "description": "Optional graph entity UUID this memory describes",
+            },
+            "ttl_days": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3650,
+                "description": "Optional retention period in days",
+            },
+        },
+        "required": ["content"],
+    }
+
+    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        content = str(args.get("content", "")).strip()
+        if not content:
+            raise ToolError("Memory content cannot be empty", "INVALID_ARGS")
+        if len(content) > 6000:
+            raise ToolError("Memory content exceeds 6000 characters", "INVALID_ARGS")
+        scope = str(args.get("scope") or "workspace").strip()
+        if scope not in {"user", "workspace"}:
+            raise ToolError("scope must be 'user' or 'workspace'", "INVALID_ARGS")
+        entity_raw = args.get("graph_entity_id")
+        kind = str(args.get("kind") or ("entity" if entity_raw else "fact")).strip()
+        if kind not in {"fact", "preference", "entity"}:
+            raise ToolError("kind must be fact, preference, or entity", "INVALID_ARGS")
+        key_raw = args.get("key")
+        key = str(key_raw).strip()[:160] if key_raw is not None and str(key_raw).strip() else None
+        entity_id: str | None = None
+        if entity_raw:
+            try:
+                entity_id = str(uuid.UUID(str(entity_raw)))
+            except ValueError as exc:
+                raise ToolError("graph_entity_id must be a valid UUID", "INVALID_ARGS") from exc
+        ttl_days = args.get("ttl_days")
+        if ttl_days is not None:
+            if not isinstance(ttl_days, int) or isinstance(ttl_days, bool) or not 1 <= ttl_days <= 3650:
+                raise ToolError("ttl_days must be between 1 and 3650", "INVALID_ARGS")
+        return {
+            "content": content,
+            "scope": scope,
+            "kind": kind,
+            "key": key,
+            "graph_entity_id": entity_id,
+            "ttl_days": ttl_days,
+        }
+
+    async def execute(
+        self,
+        session: AsyncSession,
+        run: AgentRun,
+        step: AgentStep,
+        args: dict[str, Any],
+        user: User | None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        del step
+        settings = settings or get_settings()
+        owner_id = run.user_id or (user.id if user is not None else None)
+        if args["scope"] == "user" and owner_id is None:
+            raise ToolError("User-scoped memory requires a user", "INVALID_ARGS")
+        entity_uuid = uuid.UUID(args["graph_entity_id"]) if args.get("graph_entity_id") else None
+        if entity_uuid is not None and not await graph_entity_exists(
+            session, org_id=run.org_id, entity_id=entity_uuid
+        ):
+            raise ToolError("Graph entity not found in this organization", "NOT_FOUND")
+        memory, created = await save_memory(
+            session,
+            settings,
+            org_id=run.org_id,
+            workspace_id=run.workspace_id,
+            user_id=owner_id,
+            conversation_id=run.conversation_id,
+            run_id=run.id,
+            graph_entity_id=entity_uuid,
+            scope=args["scope"],
+            kind=args["kind"],
+            key=args["key"],
+            content=args["content"],
+            source="agent",
+            ttl_days=args["ttl_days"],
+        )
+        record_audit(
+            session,
+            action="agent_memory_saved",
+            org_id=run.org_id,
+            actor_id=user.id if user is not None else owner_id,
+            target_type="agent_memory",
+            target_id=str(memory.id),
+            meta={
+                "scope": memory.scope,
+                "kind": memory.kind,
+                "key": memory.key,
+                "created": created,
+                "source": memory.source,
+                "run_id": str(run.id),
+            },
+        )
+        return {
+            "memory_id": str(memory.id),
+            "scope": memory.scope,
+            "kind": memory.kind,
+            "key": memory.key,
+            "created": created,
+            "saved": True,
+        }
+
+
+class RecallTool(BaseTool):
+    """Search stored workspace, user, and conversation memories."""
+
+    name = "recall"
+    description = (
+        "Recall previously saved memories relevant to a query. Searches "
+        "workspace memories, your user memories, and the active conversation summary."
+    )
+    risk = "low"
+    requires_approval = False
+    config_schema = {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "What to recall"},
+            "scope": {
+                "type": "string",
+                "enum": ["all", "user", "workspace", "conversation"],
+                "default": "all",
+            },
+            "kind": {
+                "type": "string",
+                "enum": ["fact", "preference", "summary", "entity"],
+            },
+            "graph_entity_id": {"type": "string"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8},
+        },
+    }
+
+    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        query = str(args.get("query") or "").strip()[:2000]
+        scope = str(args.get("scope") or "all").strip()
+        if scope not in {"all", "user", "workspace", "conversation"}:
+            raise ToolError("Invalid scope", "INVALID_ARGS")
+        kind_raw = args.get("kind")
+        kind = str(kind_raw).strip() if kind_raw else None
+        if kind is not None and kind not in MEMORY_KINDS:
+            raise ToolError("Invalid kind", "INVALID_ARGS")
+        limit = args.get("limit", 8)
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 20:
+            limit = 8
+        entity_raw = args.get("graph_entity_id")
+        entity_id = None
+        if entity_raw:
+            try:
+                entity_id = str(uuid.UUID(str(entity_raw)))
+            except ValueError as exc:
+                raise ToolError("graph_entity_id must be a valid UUID", "INVALID_ARGS") from exc
+        return {
+            "query": query or None,
+            "scope": scope,
+            "kind": kind,
+            "graph_entity_id": entity_id,
+            "limit": limit,
+        }
+
+    async def execute(
+        self,
+        session: AsyncSession,
+        run: AgentRun,
+        step: AgentStep,
+        args: dict[str, Any],
+        user: User | None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        del step, user, settings
+        owner_id = run.user_id
+        memories = await recall_memories(
+            session,
+            org_id=run.org_id,
+            workspace_id=run.workspace_id,
+            user_id=owner_id,
+            conversation_id=run.conversation_id,
+            query=args.get("query"),
+            scope=args["scope"],
+            kind=args.get("kind"),
+            graph_entity_id=(
+                uuid.UUID(args["graph_entity_id"]) if args.get("graph_entity_id") else None
+            ),
+            limit=args["limit"],
+        )
+        return {
+            "query": args.get("query"),
+            "count": len(memories),
+            "memories": [serialize_memory(m) for m in memories],
+        }
+
+
+class ForgetTool(BaseTool):
+    """Delete a stored memory by id, or by key and scope (approval required)."""
+
+    name = "forget"
+    description = (
+        "Delete a stored memory by memory_id, or by key plus scope. "
+        "Requires human approval."
+    )
+    risk = "medium"
+    requires_approval = True
+    allowed_roles = {"owner", "admin", "member"}
+    config_schema = {
+        "type": "object",
+        "properties": {
+            "memory_id": {"type": "string", "description": "Memory UUID to delete"},
+            "key": {"type": "string", "description": "Memory key to delete"},
+            "scope": {
+                "type": "string",
+                "enum": ["user", "workspace", "conversation"],
+            },
+        },
+    }
+
+    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        memory_raw = args.get("memory_id")
+        memory_id = None
+        if memory_raw:
+            try:
+                memory_id = str(uuid.UUID(str(memory_raw)))
+            except ValueError as exc:
+                raise ToolError("memory_id must be a valid UUID", "INVALID_ARGS") from exc
+        key_raw = args.get("key")
+        key = str(key_raw).strip()[:160] if key_raw and str(key_raw).strip() else None
+        scope = str(args.get("scope") or ("workspace" if key else "")).strip() or None
+        if scope is not None and scope not in {"user", "workspace", "conversation"}:
+            raise ToolError("invalid scope", "INVALID_ARGS")
+        if memory_id is None and not key:
+            raise ToolError("Provide memory_id or key", "INVALID_ARGS")
+        return {"memory_id": memory_id, "key": key, "scope": scope}
+
+    async def execute(
+        self,
+        session: AsyncSession,
+        run: AgentRun,
+        step: AgentStep,
+        args: dict[str, Any],
+        user: User | None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        del step, settings
+        owner_id = run.user_id
+        actor_id = user.id if user is not None else owner_id
+        targets: list[AgentMemory] = []
+        if args.get("memory_id"):
+            memory = await session.get(AgentMemory, uuid.UUID(args["memory_id"]))
+            if (
+                memory is None
+                or memory.org_id != run.org_id
+                or memory.workspace_id != run.workspace_id
+            ):
+                raise ToolError("Memory not found in this workspace", "NOT_FOUND")
+            if memory.scope == "user" and memory.user_id != owner_id:
+                raise ToolError("You can only delete your own user memories", "TOOL_FORBIDDEN")
+            if memory.scope == "conversation" and memory.conversation_id != run.conversation_id:
+                raise ToolError("Memory belongs to another conversation", "TOOL_FORBIDDEN")
+            targets = [memory]
+        else:
+            scope = args["scope"]
+            stmt = select(AgentMemory).where(
+                AgentMemory.org_id == run.org_id,
+                AgentMemory.workspace_id == run.workspace_id,
+                AgentMemory.scope == scope,
+                AgentMemory.key == args["key"],
+            )
+            if scope == "user":
+                stmt = stmt.where(AgentMemory.user_id == owner_id)
+            elif scope == "conversation":
+                stmt = stmt.where(AgentMemory.conversation_id == run.conversation_id)
+            targets = list((await session.execute(stmt)).scalars().all())
+        deleted_ids: list[str] = []
+        for memory in targets:
+            deleted_ids.append(str(memory.id))
+            record_audit(
+                session,
+                action="agent_memory_deleted",
+                org_id=run.org_id,
+                actor_id=actor_id,
+                target_type="agent_memory",
+                target_id=str(memory.id),
+                meta={
+                    "scope": memory.scope,
+                    "kind": memory.kind,
+                    "key": memory.key,
+                    "run_id": str(run.id),
+                },
+            )
+            await session.delete(memory)
+        await session.flush()
+        return {"deleted": len(deleted_ids), "memory_ids": deleted_ids}
+
+
 def summarize_result_for_model(result: dict[str, Any]) -> str:
     """Serialize a tool result and enforce the transport cap before framing."""
     framed = wrap_tool_result("tool", result)
@@ -947,3 +1283,6 @@ tool_registry.register(CodeExecutionTool())
 tool_registry.register(FileReadTool())
 tool_registry.register(FileWriteTool())
 tool_registry.register(ScheduleTaskTool())
+tool_registry.register(RememberTool())
+tool_registry.register(RecallTool())
+tool_registry.register(ForgetTool())

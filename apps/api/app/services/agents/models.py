@@ -321,3 +321,60 @@ class AgentCheckpointWrite(Base):
     value_blob: Mapped[bytes] = mapped_column(LargeBinary)
     task_path: Mapped[str] = mapped_column(String(400), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+class AgentMemory(Base):
+    """Explicit agent memory (user, workspace, or conversation summary).
+
+    Memories are tenant- and workspace-scoped, optionally linked to the graph
+    entity they describe, and expire according to a TTL when ``expires_at`` is
+    set. Retrieval always filters by org and workspace first.
+    """
+
+    __tablename__ = "agent_memories"
+    __table_args__ = (
+        CheckConstraint(
+            "scope IN ('user','workspace','conversation')",
+            name="ck_agent_memory_scope",
+        ),
+        CheckConstraint(
+            "kind IN ('fact','preference','summary','entity')",
+            name="ck_agent_memory_kind",
+        ),
+        Index("ix_agent_memories_org", "org_id"),
+        Index("ix_agent_memories_workspace", "workspace_id"),
+        Index("ix_agent_memories_user", "user_id"),
+        Index("ix_agent_memories_conversation", "conversation_id"),
+        Index("ix_agent_memories_graph_entity", "graph_entity_id"),
+        Index("ix_agent_memories_expires_at", "expires_at"),
+        Index("ix_agent_memories_scope", "org_id", "workspace_id", "scope", "user_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("orgs.id", ondelete="CASCADE"), nullable=False
+    )
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
+    )
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    graph_entity_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("graph_entities.id", ondelete="SET NULL"), nullable=True
+    )
+    scope: Mapped[str] = mapped_column(String(20), default="workspace")
+    kind: Mapped[str] = mapped_column(String(20), default="fact")
+    key: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    content: Mapped[str] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(String(20), default="agent")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

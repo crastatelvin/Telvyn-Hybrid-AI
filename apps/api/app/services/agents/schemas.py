@@ -250,3 +250,38 @@ class AgentScheduleOut(BaseModel):
 class AgentReplayRequest(BaseModel):
     """Create a replay run of an existing run."""
     reason: str | None = Field(default=None, max_length=2000)
+
+
+# ---------------------------------------------------------------------------
+# Memory
+# ---------------------------------------------------------------------------
+
+
+class AgentMemoryCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=6000)
+    scope: Literal["user", "workspace", "conversation"] = "workspace"
+    kind: Literal["fact", "preference", "summary", "entity"] = "fact"
+    key: str | None = Field(default=None, max_length=160)
+    conversation_id: uuid.UUID | None = None
+    graph_entity_id: uuid.UUID | None = None
+    ttl_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class AgentMemoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    org_id: uuid.UUID
+    workspace_id: uuid.UUID
+    user_id: uuid.UUID | None
+    conversation_id: uuid.UUID | None
+    run_id: uuid.UUID | None
+    graph_entity_id: uuid.UUID | None
+    scope: str
+    kind: str
+    key: str | None
+    content: str
+    source: str
+    created_at: datetime
+    updated_at: datetime
+    expires_at: datetime | None

@@ -83,28 +83,28 @@ def upgrade() -> None:
         "ix_agent_schedules_due", "agent_schedules", ["enabled", "next_run_at"], unique=False
     )
 
-    # agent_runs additions
-    op.add_column("agent_runs", sa.Column("provider", sa.String(length=40), nullable=True))
-    op.add_column("agent_runs", sa.Column("model", sa.String(length=160), nullable=True))
-    op.add_column("agent_runs", sa.Column("schedule_id", sa.Uuid(), nullable=True))
-    op.add_column("agent_runs", sa.Column("replay_of_run_id", sa.Uuid(), nullable=True))
-    op.create_foreign_key(
-        "fk_agent_runs_schedule_id",
-        "agent_runs",
-        "agent_schedules",
-        ["schedule_id"],
-        ["id"],
-        ondelete="SET NULL",
-    )
-    op.create_foreign_key(
-        "fk_agent_runs_replay_of_run_id",
-        "agent_runs",
-        "agent_runs",
-        ["replay_of_run_id"],
-        ["id"],
-        ondelete="SET NULL",
-    )
-    op.create_index("ix_agent_runs_schedule", "agent_runs", ["schedule_id"], unique=False)
+    # agent_runs additions. Batch mode keeps SQLite migration round-trips
+    # working; PostgreSQL emits the same ALTER TABLE statements.
+    with op.batch_alter_table("agent_runs") as batch:
+        batch.add_column(sa.Column("provider", sa.String(length=40), nullable=True))
+        batch.add_column(sa.Column("model", sa.String(length=160), nullable=True))
+        batch.add_column(sa.Column("schedule_id", sa.Uuid(), nullable=True))
+        batch.add_column(sa.Column("replay_of_run_id", sa.Uuid(), nullable=True))
+        batch.create_foreign_key(
+            "fk_agent_runs_schedule_id",
+            "agent_schedules",
+            ["schedule_id"],
+            ["id"],
+            ondelete="SET NULL",
+        )
+        batch.create_foreign_key(
+            "fk_agent_runs_replay_of_run_id",
+            "agent_runs",
+            ["replay_of_run_id"],
+            ["id"],
+            ondelete="SET NULL",
+        )
+        batch.create_index("ix_agent_runs_schedule", ["schedule_id"], unique=False)
 
     # agent_checkpoints
     op.create_table(
@@ -194,13 +194,14 @@ def downgrade() -> None:
     op.drop_index(op.f("ix_agent_checkpoints_org_id"), table_name="agent_checkpoints")
     op.drop_table("agent_checkpoints")
 
-    op.drop_index("ix_agent_runs_schedule", table_name="agent_runs")
-    op.drop_constraint("fk_agent_runs_replay_of_run_id", "agent_runs", type_="foreignkey")
-    op.drop_constraint("fk_agent_runs_schedule_id", "agent_runs", type_="foreignkey")
-    op.drop_column("agent_runs", "replay_of_run_id")
-    op.drop_column("agent_runs", "schedule_id")
-    op.drop_column("agent_runs", "model")
-    op.drop_column("agent_runs", "provider")
+    with op.batch_alter_table("agent_runs") as batch:
+        batch.drop_index("ix_agent_runs_schedule")
+        batch.drop_constraint("fk_agent_runs_replay_of_run_id", type_="foreignkey")
+        batch.drop_constraint("fk_agent_runs_schedule_id", type_="foreignkey")
+        batch.drop_column("replay_of_run_id")
+        batch.drop_column("schedule_id")
+        batch.drop_column("model")
+        batch.drop_column("provider")
 
     op.drop_index("ix_agent_schedules_due", table_name="agent_schedules")
     op.drop_index(op.f("ix_agent_schedules_enabled"), table_name="agent_schedules")

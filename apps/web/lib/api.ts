@@ -1,6 +1,7 @@
 import type {
   AgentApproval,
   AgentCancelRequest,
+  AgentMemory,
   AgentReplayRequest,
   AgentResumeRequest,
   AgentRun,
@@ -392,6 +393,31 @@ export const api = {
   agentScheduleDisable: (scheduleId: string, workspaceId: string) =>
     apiFetch<AgentSchedule>(`/agents/schedules/${scheduleId}/disable?workspace_id=${encodeURIComponent(workspaceId)}`, {
       method: "POST",
+    }),
+  agentMemories: (workspaceId: string, params?: { scope?: string; kind?: string; conversation_id?: string }) => {
+    const search = new URLSearchParams();
+    search.set("workspace_id", workspaceId);
+    if (params?.scope) search.set("scope", params.scope);
+    if (params?.kind) search.set("kind", params.kind);
+    if (params?.conversation_id) search.set("conversation_id", params.conversation_id);
+    return apiFetch<AgentMemory[]>(`/agents/memories?${search.toString()}`);
+  },
+  agentMemoryCreate: (workspaceId: string, body: {
+    content: string;
+    scope: "user" | "workspace" | "conversation";
+    kind: "fact" | "preference" | "summary" | "entity";
+    key?: string | null;
+    conversation_id?: string | null;
+    graph_entity_id?: string | null;
+    ttl_days?: number | null;
+  }) =>
+    apiFetch<AgentMemory>(`/agents/memories?workspace_id=${encodeURIComponent(workspaceId)}`, {
+      method: "POST",
+      body,
+    }),
+  agentMemoryDelete: (memoryId: string, workspaceId: string) =>
+    apiFetch<void>(`/agents/memories/${memoryId}?workspace_id=${encodeURIComponent(workspaceId)}`, {
+      method: "DELETE",
     }),
   agentTools: (workspaceId: string) =>
     apiFetch<{ name: string; label: string; description: string; risk: string; requires_approval: boolean; config_schema: Record<string, unknown> | null }[]>(

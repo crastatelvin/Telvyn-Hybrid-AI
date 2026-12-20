@@ -351,6 +351,7 @@ from app.services.agents.models import (  # noqa: E402,F401
     AgentApproval,
     AgentCheckpoint,
     AgentCheckpointWrite,
+    AgentMemory,
     AgentRun,
     AgentSchedule,
     AgentStep,

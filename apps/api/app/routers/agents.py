@@ -5,18 +5,26 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 
 from app.deps import ContextDep, SessionDep, SettingsDep, require_csrf
 from app.errors import RateLimitError
-from app.models import Membership
+from app.models import Conversation, Membership
 from app.routers.workspaces import get_workspace
 from app.services.agents.dispatch import enqueue_agent_run
+from app.services.agents.memory import (
+    graph_entity_exists as memory_graph_entity_exists,
+)
+from app.services.agents.memory import (
+    list_memories,
+    save_memory,
+)
 from app.services.agents.models import (
     AgentApproval,
+    AgentMemory,
     AgentRun,
     AgentSchedule,
     AgentStep,
@@ -27,6 +35,8 @@ from app.services.agents.schemas import (
     AgentApprovalOut,
     AgentApprovalRequest,
     AgentCancelRequest,
+    AgentMemoryCreate,
+    AgentMemoryOut,
     AgentReplayRequest,
     AgentResumeRequest,
     AgentRunCreate,
@@ -128,6 +138,14 @@ async def create_run(
     _require_writer(context)
     workspace_id = await _get_workspace_id(context, db, workspace_id)
     await _enforce_rate_limit(request, context, settings, "create_run")
+    if payload.conversation_id is not None:
+        conversation = await db.get(Conversation, payload.conversation_id)
+        if (
+            conversation is None
+            or conversation.org_id != context.org.id
+            or conversation.workspace_id != workspace_id
+        ):
+            raise HTTPException(status_code=404, detail="Conversation not found")
     run = await create_agent_run(
         session=db,
         org_id=context.org.id,
@@ -759,6 +777,153 @@ async def list_invocations(
     ).order_by(AgentToolInvocation.created_at.desc()).limit(limit).offset(offset)
     invocations = list((await db.execute(inv_stmt)).scalars().all())
     return invocations
+
+
+# ===================== Memory =====================
+
+
+@router.get("/memories", response_model=list[AgentMemoryOut])
+async def list_agent_memories(
+    context: ContextDep,
+    db: SessionDep,
+    workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+    scope: Literal["all", "user", "workspace", "conversation"] = "all",
+    kind: str | None = None,
+    conversation_id: uuid.UUID | None = None,
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """List stored memories visible to the current user in a workspace."""
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    if conversation_id is not None:
+        conversation = await db.get(Conversation, conversation_id)
+        if (
+            conversation is None
+            or conversation.org_id != context.org.id
+            or conversation.workspace_id != workspace_id
+        ):
+            raise HTTPException(status_code=404, detail="Conversation not found")
+    return await list_memories(
+        db,
+        org_id=context.org.id,
+        workspace_id=workspace_id,
+        user_id=context.user.id,
+        scope=scope,
+        kind=kind,
+        conversation_id=conversation_id,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post(
+    "/memories",
+    response_model=AgentMemoryOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_agent_memory(
+    payload: AgentMemoryCreate,
+    context: ContextDep,
+    db: SessionDep,
+    settings: SettingsDep,
+    workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+    _: None = Depends(require_csrf),
+):
+    """Explicitly save a memory (user, workspace, or conversation scoped)."""
+    _require_writer(context)
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    if payload.scope == "conversation" and payload.conversation_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="conversation_id is required for conversation-scoped memories",
+        )
+    if payload.conversation_id is not None:
+        conversation = await db.get(Conversation, payload.conversation_id)
+        if (
+            conversation is None
+            or conversation.org_id != context.org.id
+            or conversation.workspace_id != workspace_id
+        ):
+            raise HTTPException(status_code=404, detail="Conversation not found")
+    if payload.graph_entity_id is not None and not await memory_graph_entity_exists(
+        db, org_id=context.org.id, entity_id=payload.graph_entity_id
+    ):
+        raise HTTPException(status_code=404, detail="Graph entity not found")
+
+    memory, created = await save_memory(
+        db,
+        settings,
+        org_id=context.org.id,
+        workspace_id=workspace_id,
+        user_id=context.user.id,
+        conversation_id=payload.conversation_id,
+        graph_entity_id=payload.graph_entity_id,
+        scope=payload.scope,
+        kind=payload.kind,
+        key=payload.key.strip() if payload.key and payload.key.strip() else None,
+        content=payload.content,
+        source="user",
+        ttl_days=payload.ttl_days,
+    )
+    audit_event(
+        db,
+        action="agent_memory_saved",
+        org_id=context.org.id,
+        actor_id=context.user.id,
+        target_type="agent_memory",
+        target_id=str(memory.id),
+        meta={
+            "scope": memory.scope,
+            "kind": memory.kind,
+            "key": memory.key,
+            "created": created,
+            "source": memory.source,
+        },
+    )
+    await db.commit()
+    await db.refresh(memory)
+    return memory
+
+
+@router.delete("/memories/{memory_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_agent_memory(
+    memory_id: uuid.UUID,
+    context: ContextDep,
+    db: SessionDep,
+    workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+    _: None = Depends(require_csrf),
+):
+    """Delete a stored memory explicitly."""
+    _require_writer(context)
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    memory = (
+        await db.execute(
+            select(AgentMemory).where(
+                AgentMemory.id == memory_id,
+                AgentMemory.org_id == context.org.id,
+                AgentMemory.workspace_id == workspace_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if memory is None:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    if memory.scope == "user" and memory.user_id != context.user.id and not context.can_admin:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only delete your own user-scoped memories",
+        )
+    meta = {"scope": memory.scope, "kind": memory.kind, "key": memory.key}
+    await db.delete(memory)
+    audit_event(
+        db,
+        action="agent_memory_deleted",
+        org_id=context.org.id,
+        actor_id=context.user.id,
+        target_type="agent_memory",
+        target_id=str(memory_id),
+        meta=meta,
+    )
+    await db.commit()
 
 
 # ===================== Schedules =====================
