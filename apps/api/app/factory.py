@@ -20,6 +20,7 @@ from app.db import Base, create_engine, create_sessionmaker, set_session_factory
 from app.errors import AppError
 from app.logging_config import configure_logging, request_id_var
 from app.routers import agents, audit, auth, chat, conversations, documents, graph, health, providers, usage, workspaces
+from app.services.agents.limits import set_agent_limiter
 from app.services.rag.embeddings import get_embedder
 from app.services.rag.storage import get_storage
 from app.services.ratelimit import RateLimiter
@@ -58,6 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.sessionmaker = sessionmaker
         app.state.settings = settings
         app.state.limiter = RateLimiter(settings)
+        set_agent_limiter(app.state.limiter)
         app.state.storage = get_storage(settings)
         app.state.embedder = get_embedder(settings)
 

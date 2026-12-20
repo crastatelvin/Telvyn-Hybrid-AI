@@ -36,6 +36,7 @@ from app.config import Settings, get_settings
 from app.db import utcnow
 from app.errors import AppError, NotFoundError
 from app.models import Document, DocumentVersion, User
+from app.services.agents.limits import enforce_tool_rate_limit
 from app.services.agents.memory import (
     MEMORY_KINDS,
     graph_entity_exists,
@@ -341,6 +342,7 @@ class ToolRegistry:
             raise ToolError(f"Invalid arguments: {exc}", "INVALID_ARGS") from exc
 
         resolved_settings = settings or get_settings()
+        await enforce_tool_rate_limit(resolved_settings, run.org_id, tool_name)
         if tool.approval_required(validated_args) and approved_approval_id is None:
             approval = AgentApproval(
                 org_id=run.org_id,

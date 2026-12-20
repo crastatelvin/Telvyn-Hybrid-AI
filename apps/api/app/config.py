@@ -157,6 +157,10 @@ class Settings(BaseSettings):
         default_factory=dict, alias="TELVYN_AGENT_MODEL_PRICING"
     )
     agent_tool_timeout_seconds: float = Field(30.0, gt=0, alias="TELVYN_AGENT_TOOL_TIMEOUT_SECONDS")
+    # Max executions per organization/tool per 5 minutes (0 disables).
+    agent_tool_rate_limit_per_5m: int = Field(
+        60, ge=0, alias="TELVYN_AGENT_TOOL_RATE_LIMIT_PER_5M"
+    )
     agent_web_fetch_max_bytes: int = Field(1_000_000, gt=0, alias="TELVYN_AGENT_WEB_FETCH_MAX_BYTES")
     # Comma-separated host allowlist for the generic ``http_request`` agent
     # tool. Empty disables the tool. Entries match the host or any subdomain.

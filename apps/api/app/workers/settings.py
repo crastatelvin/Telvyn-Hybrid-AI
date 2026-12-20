@@ -23,11 +23,13 @@ from app.services.agents.leases import (
     recover_stale_runs,
     worker_identity,
 )
+from app.services.agents.limits import set_agent_limiter
 from app.services.agents.models import AgentMemory, AgentRun, AgentSchedule
 from app.services.agents.state_machine import create_agent_run, run_agent_step
 from app.services.rag.embeddings import get_embedder
 from app.services.rag.ingest import process_version
 from app.services.rag.storage import get_storage
+from app.services.ratelimit import RateLimiter
 
 logger = logging.getLogger(__name__)
 
@@ -345,6 +347,9 @@ async def startup(ctx: dict[str, Any]) -> None:
     ctx["engine"] = engine
     ctx["sessionmaker"] = sessionmaker
     ctx["settings"] = settings
+    limiter = RateLimiter(settings)
+    set_agent_limiter(limiter)
+    ctx["limiter"] = limiter
     ctx["storage"] = get_storage(settings)
     ctx["embedder"] = get_embedder(settings)
     from app.observability import setup_telemetry
@@ -354,6 +359,9 @@ async def startup(ctx: dict[str, Any]) -> None:
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:
+    limiter = ctx.get("limiter")
+    if limiter is not None:
+        await limiter.close()
     otel_shutdown = ctx.get("otel_shutdown")
     if otel_shutdown is not None:
         otel_shutdown()

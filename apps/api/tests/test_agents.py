@@ -648,6 +648,52 @@ class TestAgentTools:
             )
         assert excinfo.value.code == "HOST_NOT_ALLOWED"
 
+    async def test_tool_rate_limit(self, settings, monkeypatch):
+        from app.services.agents import limits
+        from app.services.agents.tools import BaseTool, tool_registry
+        from app.services.ratelimit import RateLimiter
+
+        limiter = RateLimiter(settings)
+        monkeypatch.setattr(limits, "_limiter", limiter)
+        settings.agent_tool_rate_limit_per_5m = 1
+
+        class _EchoTool(BaseTool):
+            name = "rate_test_tool"
+            description = "Echo"
+
+            async def execute(self, session, run, step, args, user, settings=None):
+                return {"ok": True}
+
+        echo = _EchoTool()
+
+        async def _resolve(session, org_id, name):
+            return echo if name == echo.name else None
+
+        monkeypatch.setattr(tool_registry, "resolve", _resolve)
+        run = MagicMock(spec=AgentRun)
+        run.org_id = uuid.uuid4()
+        run.user_id = None
+        step = MagicMock(spec=AgentStep)
+        step.id = uuid.uuid4()
+        session = MagicMock(spec=AsyncSession)
+
+        first = await tool_registry.execute_tool(
+            session, run, step, "rate_test_tool", {}, None, [], None, settings=settings
+        )
+        assert first == {"ok": True}
+        with pytest.raises(ToolError) as excinfo:
+            await tool_registry.execute_tool(
+                session, run, step, "rate_test_tool", {}, None, [], None, settings=settings
+            )
+        assert excinfo.value.code == "TOOL_RATE_LIMITED"
+
+        settings.agent_tool_rate_limit_per_5m = 0
+        unlimited = await tool_registry.execute_tool(
+            session, run, step, "rate_test_tool", {}, None, [], None, settings=settings
+        )
+        assert unlimited == {"ok": True}
+        await limiter.close()
+
     async def test_graph_query_validation(self):
         from app.services.agents.tools import GraphQueryTool
 
