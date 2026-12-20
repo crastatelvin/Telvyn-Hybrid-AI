@@ -480,15 +480,29 @@ async def execute_run_step(
             detail=f"Cannot execute run in status '{run.status}'",
         )
 
+    dispatched = False
     if settings.agent_async_execution:
         try:
             run.queued_at = utcnow()
             run.next_attempt_at = None
             await db.commit()
             await enqueue_agent_run(settings, run.id)
-            return run
+            dispatched = True
         except Exception:  # noqa: BLE001 - fall back to inline execution
             logger.warning("could not enqueue agent run %s; executing inline", run.id, exc_info=True)
+
+    if dispatched:
+        audit_event(
+            db,
+            action="agent_run_executed",
+            org_id=context.org.id,
+            actor_id=context.user.id,
+            target_type="agent_run",
+            target_id=str(run.id),
+            meta={"mode": "async", "status": run.status},
+        )
+        await db.commit()
+        return run
 
     # Inline execution also claims a lease so two concurrent /execute requests
     # (or an /execute racing a worker) cannot execute the same run twice.
@@ -513,6 +527,17 @@ async def execute_run_step(
         )
     except LeaseLostError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await db.commit()
+
+    audit_event(
+        db,
+        action="agent_run_executed",
+        org_id=context.org.id,
+        actor_id=context.user.id,
+        target_type="agent_run",
+        target_id=str(run.id),
+        meta={"mode": "inline", "status": run.status},
+    )
     await db.commit()
     return run
 

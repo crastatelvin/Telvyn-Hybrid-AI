@@ -303,6 +303,73 @@ class TestAgentTools:
         other_list = await listing.execute(None, other, None, listing.validate_args({}), None, settings)
         assert [row["object_key"] for row in other_list["files"]] == ["notes/secret.txt"]
 
+    async def test_tool_execution_timeout(self, settings, monkeypatch):
+        from app.services.agents.tools import BaseTool, tool_registry
+
+        class _SlowTool(BaseTool):
+            name = "slow_test_tool"
+            description = "Slow test tool"
+
+            async def execute(self, session, run, step, args, user, settings=None):
+                import asyncio
+
+                await asyncio.sleep(30)
+                return {}
+
+        slow = _SlowTool()
+        monkeypatch.setattr(
+            tool_registry, "get", lambda name: slow if name == "slow_test_tool" else None
+        )
+        settings.agent_tool_timeout_seconds = 0.05
+        run = MagicMock(spec=AgentRun)
+        run.org_id = uuid.uuid4()
+        run.user_id = None
+        step = MagicMock(spec=AgentStep)
+        step.id = uuid.uuid4()
+        session = MagicMock(spec=AsyncSession)
+
+        with pytest.raises(ToolError) as excinfo:
+            await tool_registry.execute_tool(
+                session,
+                run,
+                step,
+                "slow_test_tool",
+                {},
+                None,
+                [],
+                None,
+                settings=settings,
+            )
+        assert excinfo.value.code == "TOOL_TIMEOUT"
+        assert session.add.called
+
+    async def test_sandbox_cancellation_kills_child(self, monkeypatch):
+        import asyncio
+
+        from app.services.agents import sandbox
+
+        killed: list[int | None] = []
+        original = sandbox._kill_process_group
+
+        async def _record(process):
+            killed.append(process.pid)
+            await original(process)
+
+        monkeypatch.setattr(sandbox, "_kill_process_group", _record)
+        task = asyncio.create_task(
+            sandbox.run_python_code(
+                "import time\ntime.sleep(30)",
+                timeout_seconds=60,
+                memory_mb=512,
+                max_output_chars=1000,
+            )
+        )
+        await asyncio.sleep(0.5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert killed and killed[0] is not None
+
     async def test_graph_query_validation(self):
         from app.services.agents.tools import GraphQueryTool
 
@@ -761,6 +828,15 @@ class TestAgentAPI:
         data = resp.json()
         # Status should change from pending to running/completed
         assert data["status"] in ("running", "waiting_approval", "completed")
+
+        audit = await client.get("/api/v1/audit?limit=50", headers=auth_headers)
+        entries = audit.json()["items"]
+        assert any(
+            entry["action"] == "agent_run_executed"
+            and entry["target_id"] == run_id
+            and entry["meta"]["mode"] == "inline"
+            for entry in entries
+        )
 
 
     @staticmethod

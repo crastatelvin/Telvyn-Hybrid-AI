@@ -140,6 +140,11 @@ async def run_python_code(
                     "returncode": -1,
                     "timed_out": True,
                 }
+            except asyncio.CancelledError:
+                # The caller (tool timeout, run cancel) abandoned us: never
+                # leave the child process group running.
+                await _kill_process_group(process)
+                raise
         finally:
             await asyncio.to_thread(stdout_file.close)
             await asyncio.to_thread(stderr_file.close)

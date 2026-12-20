@@ -15,6 +15,7 @@ Provides a permissioned tool registry and real executable tools:
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 import uuid
@@ -82,6 +83,10 @@ class BaseTool(ABC):
     config_schema: dict[str, Any] | None = None
     allowed_roles: set[str] | None = None
     allowed_workspaces: list[uuid.UUID] | None = None
+    # Wall-clock limit for one execution; None uses
+    # TELVYN_AGENT_TOOL_TIMEOUT_SECONDS. Tools that manage their own longer
+    # timeout (the code sandbox) set this explicitly.
+    timeout_seconds: float | None = None
 
     @abstractmethod
     async def execute(
@@ -224,10 +229,23 @@ class ToolRegistry:
             raise ToolApprovalRequired(tool_name, validated_args, approval.id)
 
         started = utcnow()
+        tool_timeout = (
+            getattr(tool, "timeout_seconds", None)
+            or resolved_settings.agent_tool_timeout_seconds
+        )
         try:
-            result = await tool.execute(
-                session, run, step, validated_args, user, resolved_settings
-            )
+            try:
+                result = await asyncio.wait_for(
+                    tool.execute(
+                        session, run, step, validated_args, user, resolved_settings
+                    ),
+                    timeout=tool_timeout,
+                )
+            except TimeoutError as exc:
+                raise ToolError(
+                    f"Tool '{tool_name}' timed out after {tool_timeout:.0f}s",
+                    "TOOL_TIMEOUT",
+                ) from exc
             if not isinstance(result, dict):
                 result = {"result": result}
             latency_ms = int((utcnow() - started).total_seconds() * 1000)
@@ -1014,6 +1032,9 @@ class CodeExecutionTool(BaseTool):
     risk = "high"
     requires_approval = True
     allowed_roles = {"owner", "admin", "member"}
+    # The sandbox enforces its own CPU/wall limit (max 60s); this is only a
+    # backstop so a stuck process can never outlive the tool call.
+    timeout_seconds = 70.0
     config_schema = {
         "type": "object",
         "properties": {
