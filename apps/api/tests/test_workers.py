@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import os
 import uuid
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
@@ -16,10 +17,18 @@ os.environ.setdefault(
 os.environ.setdefault("TELVYN_ENV", "test")
 
 from app.config import Settings  # noqa: E402
-from app.db import Base, create_engine, create_sessionmaker, set_session_factory  # noqa: E402
+from app.db import Base, create_engine, create_sessionmaker, set_session_factory, utcnow  # noqa: E402
+from app.errors import ProviderError  # noqa: E402
 from app.models import Membership, Org, User, Workspace  # noqa: E402
-from app.services.agents.models import AgentRun, AgentSchedule  # noqa: E402
-from app.workers.settings import run_agent, schedule_tick  # noqa: E402
+from app.services.agents.leases import (  # noqa: E402
+    LeaseLostError,
+    assert_lease_owned,
+    claim_run,
+    recover_stale_runs,
+    renew_lease,
+)
+from app.services.agents.models import AgentRun, AgentSchedule, AgentStep  # noqa: E402
+from app.workers.settings import recover_runs, run_agent, schedule_tick  # noqa: E402
 
 
 class _FakeCtx(dict):
@@ -211,3 +220,311 @@ class TestScheduleTick:
             runs = runs.scalars().all()
             assert len(runs) == 1
             assert runs[0].status in ("pending", "running", "completed", "failed")
+
+
+async def _make_run(session, org, user, workspace, **overrides) -> uuid.UUID:
+    values = {
+        "org_id": org.id,
+        "workspace_id": workspace.id,
+        "user_id": user.id,
+        "agent_type": "general",
+        "goal": "Lease test run",
+        "status": "pending",
+        "max_steps": 5,
+        "max_tokens": 1000,
+    }
+    values.update(overrides)
+    run = AgentRun(**values)
+    session.add(run)
+    await session.commit()
+    return run.id
+
+
+class TestRunLeases:
+    async def test_claim_is_exclusive_and_stale_lease_is_fenced(self, worker_ctx):
+        settings, sessionmaker = worker_ctx
+        async with sessionmaker() as session:
+            org, user, workspace = await _make_workspace_and_user(session)
+            run_id = await _make_run(session, org, user, workspace)
+
+        async with sessionmaker() as session:
+            first = await claim_run(session, run_id, owner="worker-1", settings=settings)
+            await session.commit()
+        assert first.reason == "claimed"
+        assert first.lease is not None
+        first_token = first.lease.token
+        assert first.run is not None
+        assert first.run.attempt == 1
+        assert first.run.status == "running"
+
+        # A duplicate delivery while the lease is live cannot execute.
+        async with sessionmaker() as session:
+            second = await claim_run(session, run_id, owner="worker-2", settings=settings)
+            await session.commit()
+        assert second.reason == "lease_held"
+        assert second.lease is None
+
+        # Simulate a crashed worker: the lease expires and another worker takes
+        # over with a new fencing token.
+        async with sessionmaker() as session:
+            run = await session.get(AgentRun, run_id)
+            run.lease_expires_at = utcnow() - timedelta(seconds=1)
+            await session.commit()
+
+        async with sessionmaker() as session:
+            third = await claim_run(session, run_id, owner="worker-2", settings=settings)
+            await session.commit()
+        assert third.reason == "claimed"
+        assert third.lease is not None
+        assert third.lease.token != first_token
+        assert third.run is not None
+        assert third.run.attempt == 2
+
+        # The stale worker is fenced out: it can neither prove ownership nor
+        # renew its lease.
+        async with sessionmaker() as session:
+            with pytest.raises(LeaseLostError):
+                await assert_lease_owned(session, run_id, first_token)
+            assert not await renew_lease(session, run_id, first_token, settings)
+            assert await renew_lease(session, run_id, third.lease.token, settings)
+            await session.commit()
+
+    async def test_claim_respects_retry_backoff(self, worker_ctx):
+        settings, sessionmaker = worker_ctx
+        async with sessionmaker() as session:
+            org, user, workspace = await _make_workspace_and_user(session)
+            run_id = await _make_run(
+                session,
+                org,
+                user,
+                workspace,
+                next_attempt_at=utcnow() + timedelta(seconds=60),
+            )
+
+        async with sessionmaker() as session:
+            waiting = await claim_run(session, run_id, owner="worker-1", settings=settings)
+            await session.commit()
+        assert waiting.reason == "backoff"
+        assert waiting.lease is None
+
+        async with sessionmaker() as session:
+            run = await session.get(AgentRun, run_id)
+            run.next_attempt_at = utcnow() - timedelta(seconds=1)
+            await session.commit()
+
+        async with sessionmaker() as session:
+            ready = await claim_run(session, run_id, owner="worker-1", settings=settings)
+            await session.commit()
+        assert ready.reason == "claimed"
+
+    async def test_recover_stale_runs_retries_or_fails(self, worker_ctx):
+        settings, sessionmaker = worker_ctx
+        expired = utcnow() - timedelta(seconds=5)
+        async with sessionmaker() as session:
+            org, user, workspace = await _make_workspace_and_user(session)
+            retryable_id = await _make_run(
+                session,
+                org,
+                user,
+                workspace,
+                status="running",
+                attempt=1,
+                max_attempts=3,
+                lease_owner="dead-worker",
+                lease_token=uuid.uuid4(),
+                lease_expires_at=expired,
+            )
+            exhausted_id = await _make_run(
+                session,
+                org,
+                user,
+                workspace,
+                status="running",
+                attempt=3,
+                max_attempts=3,
+                lease_owner="dead-worker",
+                lease_token=uuid.uuid4(),
+                lease_expires_at=expired,
+            )
+            for run_id in (retryable_id, exhausted_id):
+                session.add(
+                    AgentStep(
+                        org_id=org.id,
+                        run_id=run_id,
+                        step_number=1,
+                        kind="llm",
+                        name="stuck",
+                        status="running",
+                    )
+                )
+            await session.commit()
+
+        async with sessionmaker() as session:
+            summary = await recover_stale_runs(session, settings)
+            await session.commit()
+        assert summary.requeued == [retryable_id]
+        assert summary.failed == [exhausted_id]
+
+        async with sessionmaker() as session:
+            retryable = await session.get(AgentRun, retryable_id)
+            assert retryable.status == "pending"
+            assert retryable.lease_token is None
+            assert retryable.lease_owner is None
+            assert retryable.next_attempt_at is not None
+            assert retryable.error is None
+
+            exhausted = await session.get(AgentRun, exhausted_id)
+            assert exhausted.status == "failed"
+            assert "lease expired" in (exhausted.error or "").lower()
+            assert exhausted.lease_token is None
+
+            steps = list(
+                (
+                    await session.execute(
+                        select(AgentStep).where(AgentStep.run_id.in_((retryable_id, exhausted_id)))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert all(step.status != "running" for step in steps)
+            assert any(step.name == "lease_recovered" for step in steps)
+            assert any(step.name == "lease_expired" for step in steps)
+
+    async def test_recover_stranded_initial_dispatch(self, worker_ctx):
+        settings, sessionmaker = worker_ctx
+        async with sessionmaker() as session:
+            org, user, workspace = await _make_workspace_and_user(session)
+            stranded_id = await _make_run(
+                session,
+                org,
+                user,
+                workspace,
+                attempt=0,
+                queued_at=utcnow() - timedelta(minutes=10),
+            )
+            fresh_id = await _make_run(
+                session,
+                org,
+                user,
+                workspace,
+                attempt=0,
+                queued_at=utcnow(),
+            )
+
+        async with sessionmaker() as session:
+            summary = await recover_stale_runs(session, settings)
+            await session.commit()
+        assert stranded_id in summary.requeued
+        assert fresh_id not in summary.requeued
+
+
+class TestRunAgentFencing:
+    async def test_duplicate_job_does_not_execute(self, worker_ctx, monkeypatch):
+        settings, sessionmaker = worker_ctx
+        async with sessionmaker() as session:
+            org, user, workspace = await _make_workspace_and_user(session)
+            run_id = await _make_run(
+                session,
+                org,
+                user,
+                workspace,
+                status="running",
+                attempt=1,
+                max_attempts=3,
+                lease_owner="other-worker",
+                lease_token=uuid.uuid4(),
+                lease_expires_at=utcnow() + timedelta(seconds=60),
+            )
+
+        executed = False
+
+        async def _fail_if_called(*args, **kwargs):
+            nonlocal executed
+            executed = True
+            raise AssertionError("duplicate job must not execute the run")
+
+        monkeypatch.setattr("app.workers.settings.run_agent_step", _fail_if_called)
+        ctx = _FakeCtx(settings, sessionmaker)
+        result = await run_agent(ctx, str(run_id))
+        assert result["status"] == "lease_held"
+        assert executed is False
+
+    async def test_retryable_failure_retries_then_completes(self, worker_ctx, monkeypatch):
+        settings, sessionmaker = worker_ctx
+        settings.agent_retry_backoff_seconds = 0
+        async with sessionmaker() as session:
+            org, user, workspace = await _make_workspace_and_user(session)
+            run_id = await _make_run(session, org, user, workspace)
+
+        calls = {"n": 0}
+
+        class _FlakyProvider:
+            async def complete_with_tools(self, messages, tools, model, *, max_tokens, temperature):
+                from app.services.providers.base import CompletionResult
+
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise ProviderError("upstream unavailable", retryable=True)
+                return CompletionResult(content="Recovered.", tool_calls=[])
+
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider",
+            lambda *a, **k: _FlakyProvider(),
+        )
+        retries: list[float | None] = []
+
+        async def _fake_enqueue(settings, run_id, *, pool=None, defer_seconds=None):
+            retries.append(defer_seconds)
+
+        monkeypatch.setattr("app.workers.settings.enqueue_agent_run", _fake_enqueue)
+        ctx = _FakeCtx(settings, sessionmaker)
+
+        first = await run_agent(ctx, str(run_id))
+        assert first["status"] == "pending"
+        assert len(retries) == 1
+        assert retries[0] is not None
+
+        async with sessionmaker() as session:
+            run = await session.get(AgentRun, run_id)
+            assert run.attempt == 1
+            assert run.next_attempt_at is not None
+            assert run.lease_token is None
+
+        second = await run_agent(ctx, str(run_id))
+        assert second["status"] == "completed"
+        async with sessionmaker() as session:
+            run = await session.get(AgentRun, run_id)
+            assert run.attempt == 2
+            assert run.status == "completed"
+            assert run.lease_token is None
+            assert run.lease_expires_at is None
+
+    async def test_recover_runs_cron_reenqueues(self, worker_ctx, monkeypatch):
+        settings, sessionmaker = worker_ctx
+        async with sessionmaker() as session:
+            org, user, workspace = await _make_workspace_and_user(session)
+            run_id = await _make_run(
+                session,
+                org,
+                user,
+                workspace,
+                status="running",
+                attempt=1,
+                max_attempts=3,
+                lease_owner="dead-worker",
+                lease_token=uuid.uuid4(),
+                lease_expires_at=utcnow() - timedelta(seconds=5),
+            )
+
+        enqueued: list[uuid.UUID] = []
+
+        async def _fake_enqueue(settings, run_id, *, pool=None, defer_seconds=None):
+            enqueued.append(run_id)
+
+        monkeypatch.setattr("app.workers.settings.enqueue_agent_run", _fake_enqueue)
+        ctx = _FakeCtx(settings, sessionmaker)
+        result = await recover_runs(ctx)
+        assert result["requeued"] == [str(run_id)]
+        assert result["enqueued"] == 1
+        assert enqueued == [run_id]

@@ -118,9 +118,24 @@ class Settings(BaseSettings):
     agent_tool_timeout_seconds: float = Field(30.0, gt=0, alias="TELVYN_AGENT_TOOL_TIMEOUT_SECONDS")
     agent_web_fetch_max_bytes: int = Field(1_000_000, gt=0, alias="TELVYN_AGENT_WEB_FETCH_MAX_BYTES")
     # When true, run/schedule execution is dispatched to the Arq worker and
-    # /execute returns immediately; the caller polls GET /agents/runs/{id}.
+    # /execute returns immediately; the caller polls GET /agents/runs/{id} or
+    # follows the SSE event stream. Workers claim runs with a renewable lease
+    # so duplicate jobs cannot execute the same run concurrently, retryable
+    # provider failures are retried with backoff, and stale leases are
+    # recovered by the worker's recovery scan.
     agent_async_execution: bool = Field(False, alias="TELVYN_AGENT_ASYNC_EXECUTION")
     agent_rate_limit_per_5m: int = Field(30, alias="TELVYN_AGENT_RATE_LIMIT_PER_5M")
+    agent_lease_ttl_seconds: int = Field(120, ge=10, alias="TELVYN_AGENT_LEASE_TTL_SECONDS")
+    agent_max_attempts: int = Field(3, ge=1, le=10, alias="TELVYN_AGENT_MAX_ATTEMPTS")
+    agent_retry_backoff_seconds: int = Field(
+        15, ge=0, alias="TELVYN_AGENT_RETRY_BACKOFF_SECONDS"
+    )
+    agent_stream_poll_seconds: float = Field(
+        0.5, ge=0.05, le=5.0, alias="TELVYN_AGENT_STREAM_POLL_SECONDS"
+    )
+    agent_stream_max_seconds: int = Field(
+        600, ge=1, alias="TELVYN_AGENT_STREAM_MAX_SECONDS"
+    )
     # Agent memory, conversation linkage, and retention.
     agent_memory_ttl_days: int = Field(90, ge=0, alias="TELVYN_AGENT_MEMORY_TTL_DAYS")
     agent_memory_recall_limit: int = Field(8, ge=1, le=50, alias="TELVYN_AGENT_MEMORY_RECALL_LIMIT")

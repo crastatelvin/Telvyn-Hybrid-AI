@@ -332,6 +332,12 @@ export type AgentRun = {
   step_count: number;
   tokens_used: number;
   cost_usd: number;
+  attempt: number;
+  max_attempts: number;
+  lease_expires_at: string | null;
+  heartbeat_at: string | null;
+  next_attempt_at: string | null;
+  queued_at: string | null;
   created_at: string;
   started_at: string | null;
   completed_at: string | null;

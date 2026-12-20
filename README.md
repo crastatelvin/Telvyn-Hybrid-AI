@@ -33,9 +33,11 @@ of intelligence into one place:
   expanded multi-hop, and injected into chat as Graph RAG context, with an
   explorer to inspect what was stored.
 - **Guarded autonomous agents** — durable runs with a Postgres checkpointer,
-  per-run budgets, human approval gates, replay, cron schedules, explicit
+  lease-fenced async execution with retries and stale-run recovery, per-run
+  budgets, human approval gates, replay, cron schedules, explicit
   consent-gated memory with delete controls, conversation history and
-  summaries, and a run inspector for every step and tool call.
+  summaries, live SSE progress, and a run inspector for every step and tool
+  call.
 
 Provider keys are encrypted with AES-256-GCM envelope encryption and never
 shared across tenants. PostgreSQL row-level security sits under the
@@ -87,7 +89,7 @@ The delivery checklist is explicit about what is verified:
 | **Chat** | Server-sent event streaming, cancellation, provider-reported usage, estimated tokens labelled as estimated, failed turns discarded instead of persisted, durable conversation history |
 | **Knowledge (RAG)** | File/URL ingestion to S3-compatible storage, PDF/DOCX/HTML/text/code parsing, secret scanning and redaction, heading-aware chunking, SHA-256 dedupe and versioning, local/Ollama or BYOK embeddings (OpenAI, Azure, Gemini, Cohere, Voyage, Jina, Mistral) with pgvector, Postgres full-text search, reciprocal rank fusion + lexical/BYOK reranking (Cohere, Voyage, Jina), cited answers with source cards, document manager UI, golden-set retrieval tests |
 | **Graph RAG** | Entity extraction into Neo4j Community, review queue, provenance, 1–2 hop neighborhood expansion and pathfinding, graph context injected into chat as untrusted data, graph explorer page |
-| **Autonomous agents** | Durable agent runs with a Postgres checkpointer (`agent_checkpoints` / `agent_checkpoint_writes`), provider-backed tool-calling loop, per-run budgets (steps, tokens, cost, wall clock), cooperative cancel, human approval gates for tool calls, replay (`replay_of_run_id`), scheduled runs via the Arq `schedule_tick` cron, explicit consent-gated memory (`remember`/`recall`/`forget` tools, `GET/POST/DELETE /api/v1/agents/memories`, `/runs` memory panel) with user/workspace/conversation scopes, TTL retention, linked conversation history and automatic summaries, prompt-injection framing on all retrieved, memory, and tool content, `/runs` inspector |
+| **Autonomous agents** | Durable agent runs with a Postgres checkpointer (`agent_checkpoints` / `agent_checkpoint_writes`), provider-backed tool-calling loop, lease-fenced async execution with heartbeats, attempt tracking, retry backoff, stale-run recovery, and SSE progress streaming, per-run budgets (steps, tokens, cost, wall clock), cooperative cancel, human approval gates for tool calls, replay (`replay_of_run_id`), scheduled runs via the Arq `schedule_tick` cron, explicit consent-gated memory (`remember`/`recall`/`forget` tools, `GET/POST/DELETE /api/v1/agents/memories`, `/runs` memory panel) with user/workspace/conversation scopes, TTL retention, linked conversation history and automatic summaries, prompt-injection framing on all retrieved, memory, and tool content, `/runs` inspector |
 | **Security** | PostgreSQL RLS on all tenant tables with a non-superuser runtime role (`telvyn_app`), migration owner vs runtime role separation, ClamAV fail-closed upload scanning, SSRF guard with per-hop redirect validation and DNS pinning, sandboxed `execute_code`, audit events with request IDs, Redis rate limiting with a bounded memory fallback |
 | **Web** | Premium dark design system: aurora landing page, glass surfaces, Framer Motion micro-interactions, Lucide icons, login/register, workspace and conversation navigation, streaming markdown chat with knowledge toggle and source cards, document manager with drag-and-drop, provider key management, usage dashboard, admin audit log, agent runs inspector, responsive layout and keyboard focus states |
 | **Deployment** | Docker Compose stack, Caddy reverse proxy with SSE-safe routing, Alembic migrations, secret generation, backup/restore/health scripts, Fly.io API + worker, Vercel web, GitHub Actions CI |
@@ -236,7 +238,7 @@ open a public issue.
 ## Tests and verification
 
 ```bash
-make test-api      # API suite: 161 passed, 3 skipped (SQLite)
+make test-api      # API suite: 186 passed, 4 skipped (SQLite)
 make lint-api      # Ruff
 make web-lint
 make web-typecheck
@@ -244,9 +246,8 @@ make web-build
 make check         # all of the above
 ```
 
-The suite also passes against PostgreSQL with the RLS role
-(`TELVYN_TEST_DATABASE_URL` / `TELVYN_TEST_POSTGRES_URL`): 162 passed,
-2 skipped, plus the RLS cross-tenant suite. CI runs an Alembic
+The RLS cross-tenant suite also passes against PostgreSQL with the limited
+runtime role (`TELVYN_TEST_POSTGRES_URL`). CI runs an Alembic
 upgrade → downgrade → upgrade round-trip against PostgreSQL 16 with pgvector,
 validates the Compose configuration, and runs pip-audit, npm audit, and Trivy.
 See [`docs/platform/PROGRESS_CHECKLIST.md`](docs/platform/PROGRESS_CHECKLIST.md)

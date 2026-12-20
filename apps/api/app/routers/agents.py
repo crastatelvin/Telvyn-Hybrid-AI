@@ -2,19 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import time
 import uuid
 from datetime import UTC
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
+from app.db import tenant_scope, utcnow
 from app.deps import ContextDep, SessionDep, SettingsDep, require_csrf
 from app.errors import RateLimitError
 from app.models import Conversation, Membership
 from app.routers.workspaces import get_workspace
 from app.services.agents.dispatch import enqueue_agent_run
+from app.services.agents.leases import (
+    SETTLED_STREAM_STATUSES,
+    LeaseLostError,
+    claim_run,
+    worker_identity,
+)
 from app.services.agents.memory import (
     graph_entity_exists as memory_graph_entity_exists,
 )
@@ -117,6 +129,56 @@ async def _user_roles(db: SessionDep, context: ContextDep) -> list[str]:
     return list((await db.execute(membership_stmt)).scalars().all())
 
 
+# ===================== Run Progress Streaming =====================
+
+
+def _sse(event: str, data: Any) -> str:
+    return f"event: {event}\ndata: {json.dumps(jsonable_encoder(data))}\n\n"
+
+
+def _run_progress(run: AgentRun) -> dict[str, Any]:
+    """Compact run snapshot for SSE status/done events."""
+    return {
+        "id": run.id,
+        "status": run.status,
+        "step_count": run.step_count,
+        "tokens_used": run.tokens_used,
+        "cost_usd": run.cost_usd,
+        "result": run.result,
+        "error": run.error,
+        "approval_action": run.approval_action,
+        "approval_reason": run.approval_reason,
+        "attempt": run.attempt,
+        "max_attempts": run.max_attempts,
+        "next_attempt_at": run.next_attempt_at,
+        "lease_expires_at": run.lease_expires_at,
+        "heartbeat_at": run.heartbeat_at,
+        "started_at": run.started_at,
+        "completed_at": run.completed_at,
+    }
+
+
+def _step_payload(step: AgentStep) -> dict[str, Any]:
+    return {
+        "id": step.id,
+        "org_id": step.org_id,
+        "run_id": step.run_id,
+        "step_number": step.step_number,
+        "kind": step.kind,
+        "name": step.name,
+        "status": step.status,
+        "input": step.input,
+        "output": step.output,
+        "error": step.error,
+        "tokens_used": step.tokens_used,
+        "cost_usd": step.cost_usd,
+        "latency_ms": step.latency_ms,
+        "created_at": step.created_at,
+        "started_at": step.started_at,
+        "completed_at": step.completed_at,
+    }
+
+
 # ===================== Agent Runs =====================
 
 
@@ -163,6 +225,7 @@ async def create_run(
         max_tokens=payload.max_tokens,
         max_cost_usd=payload.max_cost_usd,
         requires_approval=payload.requires_approval,
+        max_attempts=settings.agent_max_attempts,
     )
     await db.commit()
 
@@ -261,6 +324,12 @@ async def get_run(
         "step_count": run.step_count,
         "tokens_used": run.tokens_used,
         "cost_usd": run.cost_usd,
+        "attempt": run.attempt,
+        "max_attempts": run.max_attempts,
+        "lease_expires_at": run.lease_expires_at,
+        "heartbeat_at": run.heartbeat_at,
+        "next_attempt_at": run.next_attempt_at,
+        "queued_at": run.queued_at,
         "created_at": run.created_at,
         "started_at": run.started_at,
         "completed_at": run.completed_at,
@@ -287,6 +356,99 @@ async def get_run(
         ],
     }
     return AgentRunDetail.model_validate(run_data)
+
+
+@router.get("/runs/{run_id}/events")
+async def stream_run_events(
+    run_id: uuid.UUID,
+    request: Request,
+    context: ContextDep,
+    db: SessionDep,
+    settings: SettingsDep,
+    workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+):
+    """Stream a run's progress as server-sent events (tenant scoped).
+
+    Polls the run and its steps and emits ``status`` (on change), ``step`` (new
+    steps, in order), and a final ``done`` event once the run is terminal or
+    waiting for approval. ``timeout`` ends a stream that outlives the configured
+    limit; the client can fall back to polling or reconnect. Comment
+    keepalives keep proxies from closing idle connections.
+    """
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    existing = (
+        await db.execute(
+            select(AgentRun.id).where(
+                AgentRun.id == run_id,
+                AgentRun.org_id == context.org.id,
+                AgentRun.workspace_id == workspace_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Agent run not found")
+
+    sessionmaker = request.app.state.sessionmaker
+
+    async def event_stream():
+        last_step_number = -1
+        last_status: str | None = None
+        deadline = time.monotonic() + settings.agent_stream_max_seconds
+        last_keepalive = time.monotonic()
+        while True:
+            if await request.is_disconnected():
+                return
+            async with tenant_scope(org_id=context.org.id):
+                async with sessionmaker() as session:
+                    run = await session.get(AgentRun, run_id)
+                    if run is None or run.workspace_id != workspace_id:
+                        yield _sse(
+                            "error",
+                            {"code": "not_found", "message": "Agent run not found."},
+                        )
+                        return
+                    steps = list(
+                        (
+                            await session.execute(
+                                select(AgentStep)
+                                .where(
+                                    AgentStep.run_id == run_id,
+                                    AgentStep.org_id == context.org.id,
+                                    AgentStep.step_number > last_step_number,
+                                )
+                                .order_by(AgentStep.step_number)
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    progress = _run_progress(run)
+                    status = run.status
+                    step_payloads = [_step_payload(step) for step in steps]
+
+            if status != last_status:
+                last_status = status
+                yield _sse("status", progress)
+            for step in step_payloads:
+                last_step_number = max(last_step_number, step["step_number"])
+                yield _sse("step", step)
+            if status in SETTLED_STREAM_STATUSES:
+                yield _sse("done", progress)
+                return
+            now = time.monotonic()
+            if now >= deadline:
+                yield _sse("timeout", {"run_id": run_id, "status": status})
+                return
+            if now - last_keepalive >= 15:
+                last_keepalive = now
+                yield ": keepalive\n\n"
+            await asyncio.sleep(settings.agent_stream_poll_seconds)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/runs/{run_id}/execute", response_model=AgentRunOut)
@@ -320,13 +482,37 @@ async def execute_run_step(
 
     if settings.agent_async_execution:
         try:
+            run.queued_at = utcnow()
+            run.next_attempt_at = None
+            await db.commit()
             await enqueue_agent_run(settings, run.id)
             return run
         except Exception:  # noqa: BLE001 - fall back to inline execution
             logger.warning("could not enqueue agent run %s; executing inline", run.id, exc_info=True)
 
+    # Inline execution also claims a lease so two concurrent /execute requests
+    # (or an /execute racing a worker) cannot execute the same run twice.
     user_roles = await _user_roles(db, context)
-    run = await run_agent_step(db, run, context.user, user_roles, settings)
+    claim = await claim_run(
+        db, run.id, owner=worker_identity(), settings=settings, org_id=context.org.id
+    )
+    await db.commit()
+    if claim.lease is None or claim.run is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Run cannot be executed right now ({claim.reason}).",
+        )
+    try:
+        run = await run_agent_step(
+            db,
+            claim.run,
+            context.user,
+            user_roles,
+            settings,
+            lease_token=claim.lease.token,
+        )
+    except LeaseLostError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     await db.commit()
     return run
 

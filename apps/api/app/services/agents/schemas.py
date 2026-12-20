@@ -61,6 +61,12 @@ class AgentRunOut(BaseModel):
     step_count: int
     tokens_used: int
     cost_usd: float
+    attempt: int
+    max_attempts: int
+    lease_expires_at: datetime | None
+    heartbeat_at: datetime | None
+    next_attempt_at: datetime | None
+    queued_at: datetime | None
     created_at: datetime
     started_at: datetime | None
     completed_at: datetime | None

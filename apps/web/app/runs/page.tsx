@@ -153,14 +153,50 @@ export default function RunsPage() {
     load();
   }, [load]);
 
+  const detailStatus = detail?.status;
   useEffect(() => {
-    if (!viewDetail || !detail) return;
-    if (!["pending", "running"].includes(detail.status)) return;
+    if (!viewDetail || !detailStatus) return;
+    if (!["pending", "running"].includes(detailStatus)) return;
+    const controller = new AbortController();
+    let closed = false;
+    (async () => {
+      try {
+        await api.streamAgentRun(
+          activeRunId,
+          workspaceId,
+          (event) => {
+            if (closed) return;
+            if (event.type === "status") {
+              setDetail((prev) => (prev ? { ...prev, ...event.run } : prev));
+            } else if (event.type === "step") {
+              setDetail((prev) => {
+                if (!prev) return prev;
+                const steps = prev.steps.filter((s) => s.id !== event.step.id);
+                return {
+                  ...prev,
+                  steps: [...steps, event.step].sort((a, b) => a.step_number - b.step_number),
+                };
+              });
+            } else if (event.type === "done") {
+              setDetail((prev) => (prev ? { ...prev, ...event.run } : prev));
+              void load();
+            }
+          },
+          controller.signal,
+        );
+      } catch {
+        // Stream unavailable: the polling fallback below still refreshes.
+      }
+    })();
     const timer = setInterval(() => {
-      load();
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [viewDetail, detail, load]);
+      void load();
+    }, 5000);
+    return () => {
+      closed = true;
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [viewDetail, detailStatus, activeRunId, workspaceId, load]);
 
   const activeRole =
     me?.orgs.find((o) => o.id === me.active_org_id)?.role ?? me?.orgs[0]?.role ?? "viewer";
@@ -971,6 +1007,13 @@ function RunDetail({
           <p className="text-xs text-zinc-300">
             {run.step_count}/{run.max_steps} steps · {run.tokens_used}/{run.max_tokens} tokens
             {run.max_cost_usd != null ? ` · $${run.cost_usd.toFixed(4)}/$${run.max_cost_usd.toFixed(2)}` : ` · $${run.cost_usd.toFixed(4)}`}
+          </p>
+          <p className="mt-1 text-[10px] text-zinc-500">
+            attempt {run.attempt}/{run.max_attempts}
+            {run.next_attempt_at ? ` · retry ${formatTime(run.next_attempt_at)}` : ""}
+            {run.status === "running" && run.lease_expires_at
+              ? ` · lease until ${formatTime(run.lease_expires_at)}`
+              : ""}
           </p>
         </div>
       </div>

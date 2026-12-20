@@ -7,6 +7,7 @@ import type {
   AgentRun,
   AgentRunDetail,
   AgentSchedule,
+  AgentStep,
   AgentToolInvocation,
   AuditPage,
   ChatMessage,
@@ -101,6 +102,33 @@ export async function apiFetch<T>(path: string, options: FetchOptions = {}): Pro
   return payload as T;
 }
 
+/** Read a text/event-stream body, invoking ``dispatch`` per SSE block. */
+async function readSseBlocks(
+  body: ReadableStream<Uint8Array>,
+  dispatch: (block: string) => void,
+): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary = buffer.indexOf("\n\n");
+      while (boundary >= 0) {
+        dispatch(buffer.slice(0, boundary));
+        buffer = buffer.slice(boundary + 2);
+        boundary = buffer.indexOf("\n\n");
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) dispatch(buffer);
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export type StreamEvent =
   | { type: "meta"; provider: string; model: string; conversation_id: string; title: string; citations: Citation[]; request_id: string }
   | { type: "delta"; text: string }
@@ -138,9 +166,7 @@ export async function streamChat(
   }
   if (!response.body) throw new ApiError(502, "no_stream", "The streaming response was empty.");
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
+  const reader = response.body;
 
   const dispatch = (block: string) => {
     let eventName = "message";
@@ -166,23 +192,80 @@ export async function streamChat(
       onEvent({ type: "error", ...(data as Omit<Extract<StreamEvent, { type: "error" }>, "type">) });
   };
 
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let boundary = buffer.indexOf("\n\n");
-      while (boundary >= 0) {
-        dispatch(buffer.slice(0, boundary));
-        buffer = buffer.slice(boundary + 2);
-        boundary = buffer.indexOf("\n\n");
-      }
-    }
-    buffer += decoder.decode();
-    if (buffer.trim()) dispatch(buffer);
-  } finally {
-    reader.releaseLock();
+  await readSseBlocks(reader, dispatch);
+}
+
+export type AgentRunProgress = Pick<
+  AgentRun,
+  | "id"
+  | "status"
+  | "step_count"
+  | "tokens_used"
+  | "cost_usd"
+  | "result"
+  | "error"
+  | "approval_action"
+  | "approval_reason"
+  | "attempt"
+  | "max_attempts"
+  | "next_attempt_at"
+  | "lease_expires_at"
+  | "heartbeat_at"
+  | "started_at"
+  | "completed_at"
+>;
+
+export type AgentRunStreamEvent =
+  | { type: "status"; run: AgentRunProgress }
+  | { type: "step"; step: AgentStep }
+  | { type: "done"; run: AgentRunProgress }
+  | { type: "timeout"; run_id: string; status: string }
+  | { type: "error"; code: string; message: string };
+
+/** Follow a run's progress over SSE. Resolves when the server ends the stream. */
+export async function streamAgentRun(
+  runId: string,
+  workspaceId: string,
+  onEvent: (event: AgentRunStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch(
+    `${API_BASE}/api/v1/agents/runs/${runId}/events?workspace_id=${encodeURIComponent(workspaceId)}`,
+    {
+      method: "GET",
+      credentials: "include",
+      signal,
+      headers: { Accept: "text/event-stream" },
+    },
+  );
+  if (!response.ok) {
+    const contentType = response.headers.get("content-type") ?? "";
+    const payload = contentType.includes("application/json") ? await response.json().catch(() => null) : null;
+    throw errorFromPayload(response.status, payload);
   }
+  if (!response.body) throw new ApiError(502, "no_stream", "The streaming response was empty.");
+
+  await readSseBlocks(response.body, (block) => {
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const rawLine of block.split("\n")) {
+      const line = rawLine.replace(/\r$/, "");
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+    }
+    if (!dataLines.length) return;
+    let data: unknown;
+    try {
+      data = JSON.parse(dataLines.join("\n"));
+    } catch {
+      return;
+    }
+    if (eventName === "status") onEvent({ type: "status", run: data as AgentRunProgress });
+    else if (eventName === "step") onEvent({ type: "step", step: data as AgentStep });
+    else if (eventName === "done") onEvent({ type: "done", run: data as AgentRunProgress });
+    else if (eventName === "timeout") onEvent({ type: "timeout", ...(data as { run_id: string; status: string }) });
+    else if (eventName === "error") onEvent({ type: "error", ...(data as { code: string; message: string }) });
+  });
 }
 
 export const api = {
@@ -309,6 +392,7 @@ export const api = {
     }),
   agentRun: (runId: string, workspaceId: string) =>
     apiFetch<AgentRunDetail>(`/agents/runs/${runId}?workspace_id=${encodeURIComponent(workspaceId)}`),
+  streamAgentRun,
   agentRunExecute: (runId: string, workspaceId: string) =>
     apiFetch<AgentRun>(`/agents/runs/${runId}/execute?workspace_id=${encodeURIComponent(workspaceId)}`, {
       method: "POST",

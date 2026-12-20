@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from langgraph.graph import END, StateGraph
@@ -33,7 +33,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.db import get_session_factory, utcnow
+from app.errors import ConflictError
 from app.models import Conversation, Message, User
+from app.services.agents.leases import (
+    LeaseLostError,
+    acquire_resume_lease,
+    add_system_step,
+    assert_lease_owned,
+    is_retryable_error,
+    renew_lease,
+    retry_delay_seconds,
+    run_lease_heartbeat,
+    worker_identity,
+)
 from app.services.agents.memory import (
     maybe_summarize_conversation,
     recall_memories,
@@ -50,6 +62,7 @@ from app.services.agents.tools import (
     tool_registry,
 )
 from app.services.agents.untrusted import UNTRUSTED_POLICY, wrap_untrusted
+from app.services.audit import record_audit
 from app.services.chat import resolve_credential
 from app.services.crypto import SecretBox
 from app.services.providers.base import CompletionResult, ToolCall
@@ -781,6 +794,7 @@ async def create_agent_run(
     max_tokens: int = 100_000,
     max_cost_usd: float | None = None,
     requires_approval: bool = False,
+    max_attempts: int = 3,
 ) -> AgentRun:
     """Create a new agent run in the database.
 
@@ -804,6 +818,7 @@ async def create_agent_run(
         max_tokens=max_tokens,
         max_cost_usd=max_cost_usd,
         requires_approval=requires_approval,
+        max_attempts=max_attempts,
     )
     session.add(run)
     await session.flush()
@@ -835,13 +850,17 @@ async def run_agent_step(
     user: User | None,
     user_roles: list[str] | None,
     settings: Settings | None = None,
+    *,
+    lease_token: uuid.UUID | None = None,
 ) -> AgentRun:
     """Execute the agent tool-calling loop for one or more super-steps.
 
-    Runs until the agent completes, hits a budget, is cancelled, or reaches a
-    tool that requires human approval (status ``waiting_approval``). State is
-    checkpointed to the DB after every super-step so a different worker can
-    resume via :func:`resume_agent_run`.
+    Runs until the agent completes, hits a budget, is cancelled, is scheduled
+    for retry after a transient provider failure, or reaches a tool that
+    requires human approval (status ``waiting_approval``). With a
+    ``lease_token`` the run is fenced: every super-step verifies and renews the
+    lease and commits its steps, checkpoint, and run row atomically (while a
+    background heartbeat renews the lease during long provider/tool calls).
     """
     if settings is None:
         from app.config import Settings
@@ -850,7 +869,27 @@ async def run_agent_step(
     if user_roles is None:
         user_roles = []
 
+    if lease_token is None:
+        return await _run_agent_loop(
+            session, run, user, user_roles, settings, lease_token=None
+        )
+    async with run_lease_heartbeat(
+        get_session_factory(), run.id, lease_token, settings, org_id=run.org_id
+    ):
+        return await _run_agent_loop(
+            session, run, user, user_roles, settings, lease_token=lease_token
+        )
 
+
+async def _run_agent_loop(
+    session: AsyncSession,
+    run: AgentRun,
+    user: User | None,
+    user_roles: list[str],
+    settings: Settings,
+    *,
+    lease_token: uuid.UUID | None,
+) -> AgentRun:
     org_id = run.org_id
     workspace_id = run.workspace_id
 
@@ -861,20 +900,50 @@ async def run_agent_step(
         checkpointer, config, run, session=session, settings=settings
     )
     await _sync_next_step_number(session, run.id, state)
-    if state.status == "pending":
+    if state.status == "pending" or (lease_token is not None and state.status == "failed"):
+        # A leased claim may be a retry of a transient failure: resume from the
+        # last durable checkpoint with a clean status.
         state.status = "running"
-        state.started_at = utcnow()
+        state.error = None
+        state.completed_at = None
+        state.started_at = state.started_at or utcnow()
         if run.started_at is None:
             run.started_at = state.started_at
 
+    async def commit_super_step(*, release_lease: bool = False) -> None:
+        if lease_token is not None:
+            await assert_lease_owned(session, run.id, lease_token, lock=True)
+        await _save_checkpoint(checkpointer, config, state)
+        _update_run_from_state(run, state)
+        if lease_token is not None:
+            if release_lease:
+                run.lease_owner = None
+                run.lease_token = None
+                run.lease_expires_at = None
+            else:
+                renewed = await renew_lease(session, run.id, lease_token, settings)
+                if not renewed:
+                    raise LeaseLostError(f"Run {run.id} lease was lost before commit")
+        await session.commit()
+
     wall_start = state.started_at or utcnow()
+    retryable_exc: BaseException | None = None
+    externally_cancelled = False
 
     try:
         while True:
             # --- Cooperative cancel check (including out-of-process cancel) ---
-            db_status = await session.scalar(select(AgentRun.status).where(AgentRun.id == run.id))
+            db_status = await session.scalar(
+                select(AgentRun.status).where(AgentRun.id == run.id)
+            )
             if db_status == "cancelled":
                 state.cancelled = True
+                externally_cancelled = True
+            elif lease_token is not None and db_status != "running":
+                # Another process finalized or reassigned this run.
+                raise LeaseLostError(f"Run {run.id} is no longer running under this lease")
+            elif lease_token is not None:
+                await assert_lease_owned(session, run.id, lease_token)
             _check_cancel(state, run)
 
             # --- Budget checks ----------------------------------------------
@@ -940,6 +1009,8 @@ async def run_agent_step(
                 llm_step.error = str(exc)[:1000]
                 llm_step.completed_at = utcnow()
                 llm_step.latency_ms = int((llm_step.completed_at - llm_started).total_seconds() * 1000)
+                if is_retryable_error(exc):
+                    retryable_exc = exc
                 state.status = "failed"
                 state.error = f"Provider error: {exc}"
                 break
@@ -982,7 +1053,6 @@ async def run_agent_step(
                     "cost_usd": state.cost_usd,
                 }
                 state.completed_at = utcnow()
-                await _save_checkpoint(checkpointer, config, state)
                 break
 
             # --- Execute tool calls -----------------------------------------
@@ -1026,8 +1096,7 @@ async def run_agent_step(
                         {"id": c.id, "name": c.name, "arguments": c.arguments}
                         for c in result.tool_calls[index + 1 :]
                     ]
-                    await _save_checkpoint(checkpointer, config, state)
-                    _update_run_from_state(run, state)
+                    await commit_super_step(release_lease=True)
                     return run
                 except Exception as exc:  # noqa: BLE001
                     state.messages.append(
@@ -1046,9 +1115,8 @@ async def run_agent_step(
 
             state.current_step = None
 
-            # Checkpoint after this super-step.
-            await _save_checkpoint(checkpointer, config, state)
-            _update_run_from_state(run, state)
+            # Commit steps + checkpoint + run state for this super-step.
+            await commit_super_step()
 
             if state.status == "waiting_approval":
                 return run
@@ -1057,6 +1125,9 @@ async def run_agent_step(
                 # All tools failed; continue so the model can decide what to do.
                 continue
 
+    except LeaseLostError:
+        await session.rollback()
+        raise
     except _CancelRequested:
         state.status = "cancelled"
         state.completed_at = utcnow()
@@ -1067,19 +1138,83 @@ async def run_agent_step(
         state.status = "failed"
         state.error = f"Agent run failed: {exc}"
         state.completed_at = utcnow()
+        if is_retryable_error(exc):
+            retryable_exc = exc
+
+    if externally_cancelled and lease_token is not None:
+        # The cancel endpoint already recorded the terminal state and checkpoint.
+        await session.rollback()
+        fresh = await session.get(AgentRun, run.id, populate_existing=True)
+        return fresh or run
+
+    # Transient provider failures retry from the last durable checkpoint while
+    # attempts remain; the worker schedules a delayed job via next_attempt_at.
+    attempts_max = run.max_attempts or 3
+    if (
+        retryable_exc is not None
+        and lease_token is not None
+        and state.status == "failed"
+        and (run.attempt or 0) < attempts_max
+    ):
+        delay = retry_delay_seconds(settings, run.attempt or 1)
+        next_attempt_at = utcnow() + timedelta(seconds=delay)
+        try:
+            await assert_lease_owned(session, run.id, lease_token, lock=True)
+            await add_system_step(
+                session,
+                run,
+                "retry_scheduled",
+                input={
+                    "attempt": run.attempt,
+                    "max_attempts": attempts_max,
+                    "error": state.error,
+                },
+                output={
+                    "next_attempt_at": next_attempt_at.isoformat(),
+                    "delay_seconds": delay,
+                },
+            )
+            run.status = "pending"
+            run.error = None
+            run.result = None
+            run.completed_at = None
+            run.next_attempt_at = next_attempt_at
+            run.queued_at = None
+            run.lease_owner = None
+            run.lease_token = None
+            run.lease_expires_at = None
+            record_audit(
+                session,
+                action="agent_run_retry_scheduled",
+                org_id=run.org_id,
+                target_type="agent_run",
+                target_id=str(run.id),
+                meta={
+                    "attempt": run.attempt,
+                    "max_attempts": attempts_max,
+                    "delay_seconds": delay,
+                    "error": (state.error or "")[:500],
+                },
+            )
+            await session.commit()
+        except LeaseLostError:
+            await session.rollback()
+            raise
+        return run
 
     if state.status == "completed" and not state.conversation_linked:
         await _link_result_to_conversation(session, settings, run, state)
         state.conversation_linked = True
 
-    # Final checkpoint + run update.
     if state.status not in ("waiting_approval",):
         state.completed_at = state.completed_at or utcnow()
-        await _save_checkpoint(checkpointer, config, state)
-    _update_run_from_state(run, state)
-
     if state.status in ("completed", "budget_exhausted", "failed", "cancelled", "rejected"):
         run.completed_at = state.completed_at or utcnow()
+    try:
+        await commit_super_step(release_lease=True)
+    except LeaseLostError:
+        await session.rollback()
+        raise
 
     return run
 
@@ -1110,6 +1245,8 @@ async def resume_agent_run(
     ``allow`` executes the pending tool (with the deciding actor's identity and
     roles) plus any remaining tool calls from the paused turn, then continues
     the loop. ``deny`` marks the run ``rejected`` without executing the tool.
+    The waiting_approval -> running transition is an atomic lease claim so
+    concurrent decisions cannot execute the same tool twice.
     """
     if settings is None:
         from app.config import Settings
@@ -1120,183 +1257,217 @@ async def resume_agent_run(
 
     from app.services.agents.models import AgentStep as AgentStepModel
 
-    # --- Resolve the pending approval --------------------------------------
-    stmt = select(AgentApproval).where(
-        AgentApproval.run_id == run.id,
-        AgentApproval.org_id == run.org_id,
-        AgentApproval.action == "pending",
-    )
-    if approval_id is not None:
-        stmt = stmt.where(AgentApproval.id == approval_id)
-    approval = (
-        await session.execute(stmt.order_by(AgentApproval.created_at.desc()))
-    ).scalars().first()
-    if approval is None:
-        raise ValueError("No pending approval found")
-
-    approval.action = approval_action
-    approval.reason = approval_reason
-    approval.actor_id = actor_id
-    approval.decided_at = utcnow()
-
-    decided_at = utcnow()
-    run.approval_action = approval_action
-    run.approval_actor_id = actor_id
-    run.approval_reason = approval_reason
-    run.approval_at = decided_at
-
-    config = _checkpoint_config(run)
-    checkpointer = DbCheckpointSaver(get_session_factory(), run.org_id, session=session)
-    state = await _load_state(
-        checkpointer, config, run, session=session, settings=settings
-    )
-    await _sync_next_step_number(session, run.id, state)
-
-    # Record the human decision as an auditable approval step.
-    approval_step = await _create_step(
+    claim = await acquire_resume_lease(
         session,
-        state,
-        run,
-        kind="approval",
-        name=approval.tool_name or "approval",
-        status="completed" if approval_action == "allow" else "skipped",
-        input={
-            "approval_id": str(approval.id),
-            "tool": approval.tool_name,
-            "arguments": approval.tool_args,
-        },
-        started_at=approval.created_at,
+        run.id,
+        owner=worker_identity(),
+        settings=settings,
+        org_id=run.org_id,
     )
-    approval_step.output = {
-        "action": approval_action,
-        "reason": approval_reason,
-        "actor_id": str(actor_id),
-    }
-    approval_step.completed_at = decided_at
+    if claim.lease is None or claim.run is None:
+        raise ConflictError(
+            "This run is already being decided or is no longer waiting for approval."
+        )
+    lease_token = claim.lease.token
+    run = claim.run
 
-    if approval_action == "deny":
-        if approval.step_id is not None:
-            pending_step = await session.get(AgentStepModel, approval.step_id)
-            if pending_step is not None:
-                pending_step.status = "skipped"
-                pending_step.error = approval_reason or "Approval denied"
-                pending_step.completed_at = utcnow()
-        state.status = "rejected"
-        state.error = approval_reason or "Approval denied"
-        state.result = {
-            "summary": "Approval denied",
-            "reason": approval_reason,
-            "tool": approval.tool_name,
-        }
-        state.completed_at = utcnow()
-        _clear_pending_approval(state)
-        state.current_step = None
-        await _save_checkpoint(checkpointer, config, state)
-        _update_run_from_state(run, state)
-        run.completed_at = state.completed_at
-        return run
-
-    # --- allow: execute the approved tool and continue ----------------------
-    run.status = "running"
-    state.status = "running"
-    pending_tool_name = approval.tool_name or state.pending_tool_name
-    pending_tool_args = approval.tool_args or state.pending_tool_args or {}
-    pending_tool_call_id = state.pending_tool_call_id or str(approval.id)
-    pending_step_id = approval.step_id or state.pending_step_id
-    remaining = list(state.pending_remaining_tool_calls or [])
-    _clear_pending_approval(state)
-
-    step: AgentStep | None = None
-    if pending_step_id is not None:
-        step = await session.get(AgentStepModel, pending_step_id)
-    if step is None and pending_tool_name:
-        step = (
-            await session.execute(
-                select(AgentStep)
-                .where(
-                    AgentStep.run_id == run.id,
-                    AgentStep.kind == "tool",
-                    AgentStep.name == pending_tool_name,
-                )
-                .order_by(AgentStep.step_number.desc())
-                .limit(1)
-            )
+    try:
+        # --- Resolve the pending approval ----------------------------------
+        stmt = select(AgentApproval).where(
+            AgentApproval.run_id == run.id,
+            AgentApproval.org_id == run.org_id,
+            AgentApproval.action == "pending",
+        )
+        if approval_id is not None:
+            stmt = stmt.where(AgentApproval.id == approval_id)
+        approval = (
+            await session.execute(stmt.order_by(AgentApproval.created_at.desc()))
         ).scalars().first()
-    if step is None:
-        step = await _create_step(
-            session,
-            state,
-            run,
-            kind="tool",
-            name=pending_tool_name or "unknown",
-            status="pending",
-            input=pending_tool_args,
-        )
+        if approval is None:
+            raise ConflictError("No pending approval found for this run.")
 
-    if pending_tool_name:
-        tool_call = ToolCall(
-            id=pending_tool_call_id,
-            name=pending_tool_name,
-            arguments=pending_tool_args,
+        approval.action = approval_action
+        approval.reason = approval_reason
+        approval.actor_id = actor_id
+        approval.decided_at = utcnow()
+
+        decided_at = utcnow()
+        run.approval_action = approval_action
+        run.approval_actor_id = actor_id
+        run.approval_reason = approval_reason
+        run.approval_at = decided_at
+
+        config = _checkpoint_config(run)
+        checkpointer = DbCheckpointSaver(get_session_factory(), run.org_id, session=session)
+        state = await _load_state(
+            checkpointer, config, run, session=session, settings=settings
         )
-        framed = await _execute_tool_call(
+        await _sync_next_step_number(session, run.id, state)
+
+        # Record the human decision as an auditable approval step.
+        approval_step = await _create_step(
             session,
-            run,
-            step,
             state,
-            tool_call,
-            user,
-            user_roles,
-            settings,
-            approved_approval_id=approval.id,
+            run,
+            kind="approval",
+            name=approval.tool_name or "approval",
+            status="completed" if approval_action == "allow" else "skipped",
+            input={
+                "approval_id": str(approval.id),
+                "tool": approval.tool_name,
+                "arguments": approval.tool_args,
+            },
+            started_at=approval.created_at,
         )
-        state.messages.append(
-            {
-                "role": "tool",
-                "tool_call_id": pending_tool_call_id,
-                "name": pending_tool_name,
-                "content": framed,
+        approval_step.output = {
+            "action": approval_action,
+            "reason": approval_reason,
+            "actor_id": str(actor_id),
+        }
+        approval_step.completed_at = decided_at
+
+        if approval_action == "deny":
+            if approval.step_id is not None:
+                pending_step = await session.get(AgentStepModel, approval.step_id)
+                if pending_step is not None:
+                    pending_step.status = "skipped"
+                    pending_step.error = approval_reason or "Approval denied"
+                    pending_step.completed_at = utcnow()
+            state.status = "rejected"
+            state.error = approval_reason or "Approval denied"
+            state.result = {
+                "summary": "Approval denied",
+                "reason": approval_reason,
+                "tool": approval.tool_name,
             }
-        )
+            state.completed_at = utcnow()
+            _clear_pending_approval(state)
+            state.current_step = None
+            await _save_checkpoint(checkpointer, config, state)
+            _update_run_from_state(run, state)
+            run.completed_at = state.completed_at
+            run.next_attempt_at = None
+            run.lease_owner = None
+            run.lease_token = None
+            run.lease_expires_at = None
+            await session.commit()
+            return run
 
-    for index, raw in enumerate(remaining):
-        call_name = str(raw.get("name") or "")
-        call_args = raw.get("arguments") if isinstance(raw.get("arguments"), dict) else {}
-        call_id = str(raw.get("id") or f"call_remaining_{index}")
-        remaining_step = await _create_step(
-            session,
-            state,
-            run,
-            kind="tool",
-            name=call_name or "tool",
-            status="pending",
-            input=call_args,
-        )
-        tool_call = ToolCall(id=call_id, name=call_name, arguments=call_args)
-        try:
+        # --- allow: execute the approved tool and continue ------------------
+        run.status = "running"
+        state.status = "running"
+        pending_tool_name = approval.tool_name or state.pending_tool_name
+        pending_tool_args = approval.tool_args or state.pending_tool_args or {}
+        pending_tool_call_id = state.pending_tool_call_id or str(approval.id)
+        pending_step_id = approval.step_id or state.pending_step_id
+        remaining = list(state.pending_remaining_tool_calls or [])
+        _clear_pending_approval(state)
+
+        step: AgentStep | None = None
+        if pending_step_id is not None:
+            step = await session.get(AgentStepModel, pending_step_id)
+        if step is None and pending_tool_name:
+            step = (
+                await session.execute(
+                    select(AgentStep)
+                    .where(
+                        AgentStep.run_id == run.id,
+                        AgentStep.kind == "tool",
+                        AgentStep.name == pending_tool_name,
+                    )
+                    .order_by(AgentStep.step_number.desc())
+                    .limit(1)
+                )
+            ).scalars().first()
+        if step is None:
+            step = await _create_step(
+                session,
+                state,
+                run,
+                kind="tool",
+                name=pending_tool_name or "unknown",
+                status="pending",
+                input=pending_tool_args,
+            )
+
+        if pending_tool_name:
+            tool_call = ToolCall(
+                id=pending_tool_call_id,
+                name=pending_tool_name,
+                arguments=pending_tool_args,
+            )
             framed = await _execute_tool_call(
-                session, run, remaining_step, state, tool_call, user, user_roles, settings
+                session,
+                run,
+                step,
+                state,
+                tool_call,
+                user,
+                user_roles,
+                settings,
+                approved_approval_id=approval.id,
             )
             state.messages.append(
                 {
                     "role": "tool",
-                    "tool_call_id": call_id,
-                    "name": call_name,
+                    "tool_call_id": pending_tool_call_id,
+                    "name": pending_tool_name,
                     "content": framed,
                 }
             )
-        except ToolApprovalRequired:
-            state.pending_remaining_tool_calls = remaining[index + 1 :]
-            await _save_checkpoint(checkpointer, config, state)
-            _update_run_from_state(run, state)
-            return run
 
-    state.current_step = None
-    await _save_checkpoint(checkpointer, config, state)
-    _update_run_from_state(run, state)
+        for index, raw in enumerate(remaining):
+            call_name = str(raw.get("name") or "")
+            call_args = raw.get("arguments") if isinstance(raw.get("arguments"), dict) else {}
+            call_id = str(raw.get("id") or f"call_remaining_{index}")
+            remaining_step = await _create_step(
+                session,
+                state,
+                run,
+                kind="tool",
+                name=call_name or "tool",
+                status="pending",
+                input=call_args,
+            )
+            tool_call = ToolCall(id=call_id, name=call_name, arguments=call_args)
+            try:
+                framed = await _execute_tool_call(
+                    session, run, remaining_step, state, tool_call, user, user_roles, settings
+                )
+                state.messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "name": call_name,
+                        "content": framed,
+                    }
+                )
+            except ToolApprovalRequired:
+                state.pending_remaining_tool_calls = remaining[index + 1 :]
+                await assert_lease_owned(session, run.id, lease_token, lock=True)
+                await _save_checkpoint(checkpointer, config, state)
+                _update_run_from_state(run, state)
+                run.lease_owner = None
+                run.lease_token = None
+                run.lease_expires_at = None
+                await session.commit()
+                return run
 
-    # Continue the loop.
-    return await run_agent_step(session, run, user, user_roles, settings)
+        state.current_step = None
+        await assert_lease_owned(session, run.id, lease_token, lock=True)
+        await _save_checkpoint(checkpointer, config, state)
+        _update_run_from_state(run, state)
+        if not await renew_lease(session, run.id, lease_token, settings):
+            raise LeaseLostError(f"Run {run.id} lease was lost before continuing")
+        await session.commit()
+
+        # Continue the loop with the same lease token.
+        return await run_agent_step(
+            session, run, user, user_roles, settings, lease_token=lease_token
+        )
+    except (LeaseLostError, ConflictError):
+        await session.rollback()
+        raise
 
 
 async def cancel_agent_run(
@@ -1309,6 +1480,10 @@ async def cancel_agent_run(
     run.status = "cancelled"
     run.completed_at = utcnow()
     run.error = reason or "Cancelled by user"
+    run.next_attempt_at = None
+    run.lease_owner = None
+    run.lease_token = None
+    run.lease_expires_at = None
     if actor_id is not None:
         run.approval_actor_id = actor_id
 
@@ -1347,5 +1522,6 @@ async def replay_agent_run(
         max_tokens=original.max_tokens,
         max_cost_usd=original.max_cost_usd,
         requires_approval=original.requires_approval,
+        max_attempts=original.max_attempts or 3,
     )
 

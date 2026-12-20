@@ -632,6 +632,131 @@ class TestAgentAPI:
         finally:
             application.state.settings.agent_async_execution = False
 
+    async def test_run_events_stream_and_attempt_metadata(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        class _FakeAgentProvider:
+            async def complete_with_tools(self, messages, tools, model, *, max_tokens, temperature):
+                from app.services.providers.base import CompletionResult
+
+                return CompletionResult(content="Stream done.", tool_calls=[])
+
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider",
+            lambda *a, **k: _FakeAgentProvider(),
+        )
+        create = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={"agent_type": "general", "goal": "Stream me"},
+            headers=auth_headers,
+        )
+        run_id = create.json()["id"]
+        executed = await client.post(
+            f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert executed.status_code == 200, executed.text
+        assert executed.json()["status"] == "completed"
+
+        detail = await client.get(
+            f"/api/v1/agents/runs/{run_id}?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        payload = detail.json()
+        assert payload["attempt"] >= 1
+        assert payload["max_attempts"] >= 1
+        assert payload["lease_expires_at"] is None
+        assert "next_attempt_at" in payload
+
+        streamed = await client.get(
+            f"/api/v1/agents/runs/{run_id}/events?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert streamed.status_code == 200
+        assert streamed.headers["content-type"].startswith("text/event-stream")
+        body = streamed.text
+        assert "event: status" in body
+        assert "event: step" in body
+        assert "event: done" in body
+        assert '"status": "completed"' in body
+
+    async def test_run_events_hides_other_runs(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+    ):
+        resp = await client.get(
+            f"/api/v1/agents/runs/{uuid.uuid4()}/events?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert resp.status_code == 404
+
+    async def test_execute_rejects_live_lease(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        application,
+    ):
+        from datetime import timedelta
+
+        from app.db import utcnow
+
+        create = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={"agent_type": "general", "goal": "Busy run"},
+            headers=auth_headers,
+        )
+        run_id = create.json()["id"]
+        async with application.state.sessionmaker() as session:
+            run = await session.get(AgentRun, uuid.UUID(run_id))
+            run.status = "running"
+            run.attempt = 1
+            run.max_attempts = 3
+            run.lease_owner = "other-worker"
+            run.lease_token = uuid.uuid4()
+            run.lease_expires_at = utcnow() + timedelta(seconds=60)
+            await session.commit()
+
+        resp = await client.post(
+            f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert resp.status_code == 409
+        assert "lease_held" in resp.text
+
+    async def test_cancel_pending_run_is_terminal(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+    ):
+        create = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={"agent_type": "general", "goal": "Cancel me"},
+            headers=auth_headers,
+        )
+        run_id = create.json()["id"]
+        cancelled = await client.post(
+            f"/api/v1/agents/runs/{run_id}/cancel?workspace_id={workspace_id}",
+            json={"reason": "no longer needed"},
+            headers=auth_headers,
+        )
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["status"] == "cancelled"
+
+        executed = await client.post(
+            f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert executed.status_code == 400
+        assert "cancelled" in executed.text
+
     async def test_viewer_cannot_create_or_execute_runs(
         self,
         client: httpx.AsyncClient,

@@ -15,6 +15,13 @@ from app.config import Settings
 from app.db import create_engine, create_sessionmaker, set_session_factory, tenant_scope, utcnow
 from app.models import AuditLog, DocumentVersion, Membership, User, UserSession
 from app.services.agents.dispatch import enqueue_agent_run
+from app.services.agents.leases import (
+    LeaseLostError,
+    as_utc,
+    claim_run,
+    recover_stale_runs,
+    worker_identity,
+)
 from app.services.agents.models import AgentMemory, AgentRun, AgentSchedule
 from app.services.agents.state_machine import create_agent_run, run_agent_step
 from app.services.rag.embeddings import get_embedder
@@ -98,9 +105,12 @@ async def ingest_document(ctx: dict[str, Any], version_id: str) -> dict[str, Any
 async def run_agent(ctx: dict[str, Any], run_id: str) -> dict[str, Any]:
     """Arq job: execute one or more super-steps of an agent run.
 
-    The job loads the run, binds the run's tenant scope, and drives the
-    provider-backed tool-calling loop. Result status is reflected back in the
-    ``agent_runs`` row.
+    Arq delivers jobs at least once, so the job first atomically claims the
+    run with a lease (duplicate jobs exit as ``lease_held``/``terminal``), then
+    drives the provider-backed tool-calling loop while a heartbeat renews the
+    lease. Retryable provider failures reschedule the run with backoff by
+    enqueueing a delayed follow-up job; crashes leave an expired lease that the
+    recovery scan picks up.
     """
     settings = ctx["settings"]
     sessionmaker = ctx["sessionmaker"]
@@ -120,14 +130,18 @@ async def run_agent(ctx: dict[str, Any], run_id: str) -> dict[str, Any]:
         return {"status": "missing", "run_id": run_id}
     org_id = row[0]
 
+    retry_delay: float | None = None
+    status = "skipped"
     async with tenant_scope(org_id=org_id):
         async with sessionmaker() as session:
-            run = await session.get(AgentRun, rid)
-            if run is None:
-                return {"status": "missing", "run_id": run_id}
-            if run.status not in ("pending", "running"):
-                return {"status": run.status, "run_id": run_id}
+            claim = await claim_run(
+                session, rid, owner=worker_identity(), settings=settings, org_id=org_id
+            )
+            await session.commit()
+            if claim.lease is None or claim.run is None:
+                return {"status": claim.reason, "run_id": run_id}
 
+            run = claim.run
             user = None
             user_roles: list[str] = []
             if run.user_id is not None:
@@ -144,11 +158,65 @@ async def run_agent(ctx: dict[str, Any], run_id: str) -> dict[str, Any]:
                     .scalars()
                     .all()
                 )
-            run = await run_agent_step(session, run, user, user_roles, settings)
-            await session.commit()
+            try:
+                run = await run_agent_step(
+                    session, run, user, user_roles, settings, lease_token=claim.lease.token
+                )
+            except LeaseLostError:
+                await session.rollback()
+                logger.info("agent run %s lease lost during execution", rid)
+                return {"status": "lease_lost", "run_id": run_id}
+
             status = run.status
+            if status == "pending" and run.next_attempt_at is not None:
+                retry_delay = max(
+                    0.0, (as_utc(run.next_attempt_at) - utcnow()).total_seconds()
+                )
+
+    if retry_delay is not None:
+        try:
+            await enqueue_agent_run(
+                settings, rid, pool=ctx.get("redis"), defer_seconds=retry_delay
+            )
+        except Exception:  # noqa: BLE001 - recovery scan requeues stranded retries
+            logger.warning("could not enqueue retry for agent run %s", rid, exc_info=True)
 
     return {"status": status, "run_id": run_id}
+
+
+async def recover_runs(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Cron job: recover expired leases and stranded dispatches.
+
+    Runs system-wide (maintenance bypass scope), then re-enqueues recovered runs
+    per tenant through the normal ``run_agent`` job, whose claim makes duplicate
+    deliveries harmless.
+    """
+    settings = ctx["settings"]
+    sessionmaker = ctx["sessionmaker"]
+    async with tenant_scope(system=True):
+        async with sessionmaker() as session:
+            summary = await recover_stale_runs(session, settings)
+            await session.commit()
+
+    enqueued = 0
+    for run_id in summary.requeued:
+        try:
+            await enqueue_agent_run(settings, run_id, pool=ctx.get("redis"))
+            enqueued += 1
+        except Exception:  # noqa: BLE001 - next scan retries the dispatch
+            logger.warning("could not enqueue recovered agent run %s", run_id, exc_info=True)
+
+    logger.info(
+        "recovery scan requeued %s/%s runs, failed %s",
+        enqueued,
+        len(summary.requeued),
+        len(summary.failed),
+    )
+    return {
+        "requeued": [str(run_id) for run_id in summary.requeued],
+        "failed": [str(run_id) for run_id in summary.failed],
+        "enqueued": enqueued,
+    }
 
 
 async def schedule_tick(ctx: dict[str, Any]) -> dict[str, Any]:
@@ -196,6 +264,7 @@ async def schedule_tick(ctx: dict[str, Any]) -> dict[str, Any]:
                     max_tokens=schedule.max_tokens,
                     max_cost_usd=schedule.max_cost_usd,
                     requires_approval=schedule.requires_approval,
+                    max_attempts=settings.agent_max_attempts,
                 )
 
                 schedule.last_run_at = utcnow()
@@ -251,11 +320,22 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 
 
 class WorkerSettings:
-    functions = [heartbeat, cleanup_sessions, ingest_document, purge_expired, run_agent]
+    functions = [
+        heartbeat,
+        cleanup_sessions,
+        ingest_document,
+        purge_expired,
+        recover_runs,
+        run_agent,
+        schedule_tick,
+    ]
     cron_jobs = [
         cron(cleanup_sessions, minute=17, run_at_startup=True, unique=True),
         cron(purge_expired, hour=3, minute=15, unique=True),
-        cron(schedule_tick, minute="*/5", run_at_startup=False, unique=True),
+        # Every 2 minutes: reclaim expired leases and stranded dispatches.
+        cron(recover_runs, minute=set(range(0, 60, 2)), run_at_startup=True, unique=True),
+        # arq does not parse step expressions ("*/5"); enumerate minutes instead.
+        cron(schedule_tick, minute=set(range(0, 60, 5)), run_at_startup=False, unique=True),
     ]
     on_startup = startup
     on_shutdown = shutdown

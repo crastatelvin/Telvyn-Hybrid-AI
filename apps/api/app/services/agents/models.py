@@ -41,6 +41,10 @@ class AgentRun(Base):
         Index("ix_agent_runs_workspace_status", "workspace_id", "status"),
         Index("ix_agent_runs_conversation", "conversation_id"),
         Index("ix_agent_runs_schedule", "schedule_id"),
+        Index("ix_agent_runs_lease", "status", "lease_expires_at"),
+        Index("ix_agent_runs_dispatch", "status", "next_attempt_at"),
+        CheckConstraint("attempt >= 0", name="ck_agent_run_attempt"),
+        CheckConstraint("max_attempts >= 1", name="ck_agent_run_max_attempts"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
@@ -88,6 +92,19 @@ class AgentRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Execution lease, retries, and dispatch/recovery tracking
+    attempt: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, server_default="3")
+    lease_owner: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     steps: Mapped[list[AgentStep]] = relationship(
         back_populates="run", cascade="all, delete-orphan", order_by="AgentStep.step_number"
