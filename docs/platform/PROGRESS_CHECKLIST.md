@@ -1,7 +1,7 @@
 # Telvyn Production Platform — Progress Checklist
 
 Status legend: `[x]` done and verified, `[~]` implemented but needs external verification, `[ ]` not started.
-Last updated: 2026-12-19 (agent runtime complete; Arq worker jobs, /runs inspector UI, legacy migration, Playwright E2E, web build)
+Last updated: 2026-12-20 (full recheck: tests, live API/Vercel, Fly secret, RLS count, docs consistency)
 
 This checklist is the delivery contract. An item is only `[x]` when the code exists, runs, and has a test or a manual verification recorded in this repository.
 
@@ -164,7 +164,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Web typecheck | passed (`tsc --noEmit`) |
 | Web production build | passed (Next.js 15, 10 routes incl. `/runs`; `next lint`, `tsc --noEmit`, and `next build` all clean) |
 | Alembic round-trip (SQLite) | passed (upgrade → downgrade → upgrade, incl. RAG migration; `alembic check` clean) |
-| Alembic round-trip (Postgres) | passed (upgrade → downgrade base → upgrade with the RLS migration; 19 forced-RLS tables, 22 policies); re-verified after the transaction fix on a fresh database (22 tables persist) |
+| Alembic round-trip (Postgres) | passed (upgrade → downgrade base → upgrade; the RLS migration enables RLS on 19 tables, and the later agent durability migration brings the total to 22 forced-RLS tables); re-verified after the transaction fix on a fresh database (22 tables persist) |
 | PostgreSQL RLS | passed against local Postgres 18 with a non-superuser, non-owner app role: cross-tenant insert rejected, cross-tenant update/delete affect 0 rows, no-tenant reads return 0 rows, API cross-tenant reads 404, and registration works under the system scope. The split sequence was reproduced locally on a repaired `telvyn_prov` (role created without grants → owner migration via `MIGRATION_DATABASE_URL` → provisioning → RLS pass; 22 tables) and the CI `rls` job runs it; the SQLite suite skips it |
 | RAG live paths (SeaweedFS/Ollama/Postgres FTS) | ingest exercised with local storage + hash embeddings (clean 120-line Markdown → `indexed`, 5 chunks); SeaweedFS/Ollama/Postgres FTS paths not exercised here (no Docker/Postgres/Ollama) |
 | Compose YAML parse | passed (`yaml.safe_load`; Docker not available) |
@@ -177,6 +177,7 @@ This checklist is the delivery contract. An item is only `[x]` when the code exi
 | Legacy migration | `apps/api/scripts/legacy_migrate.py` created and verified against local Postgres: imports 14 trained facts as provenance-tagged documents with hash embeddings; exports chat_history.json to NDJSON; archives legacy files read-only under `archive/legacy/` |
 | Rollback rehearsal | `infra/scripts/rollback_rehearsal.sh` run against local Postgres: backup → restore (22 tables) → migration cycle → schema integrity verified; passes |
 | Playwright E2E | `@playwright/test` installed, `tests/e2e/runs.spec.ts` covers login → /chat → /documents → /runs; browsers downloaded to `~/.cache/ms-playwright`; live run pending against deployed stack |
+| Recheck 2026-12-20 | SQLite API suite: 161 passed, 3 skipped; RLS suite: 1 passed; ruff clean; web lint/typecheck/build clean; all 25 README badges 200; all local README links exist; live Vercel landing is the new build; live API `/ready` 200 warm (503 cold start); `TELVYN_WEB_ORIGIN` digest matches both-origins value; RLS confirmed on 22 tables in migrated Postgres; landing stat corrected 19 → 22; Neo4j documented as the optional `graph` profile (`make up-graph`) |
 
 Update this table after each verification run.
 
@@ -190,11 +191,11 @@ Update this table after each verification run.
 - Fly trial machines stop after 5 minutes without a credit card (`fly.io/trial`); attach a payment method to keep the API always-on. Observed cold start: the first request after idle waited ~40 s and returned 503, the next request returned 200. This is the main remaining availability blocker.
 - Neon S3 credential rotated: the new secret is in Fly's `S3_SECRET_KEY` (access key remains the credential `token_id`, `nak_live_...`; the rotate response's `api_token` field is not the S3 access key). The API machine restarted and the clean/EICAR E2E passed with the rotated secret.
 - Exposed Fly API token revoked (`fly tokens revoke supplied`); temporary secret files (`fly_token`, `neon_owner_url`, `redis_url`, `neon_s3_creds.env`, `neon_runtime_url`) shredded, with a scan for other copies. No saved Fly login remains, so future Fly operations need re-auth or a new token.
-- Vercel signed in as `crastatelvin`; project `crastatelvins-projects/telvyn-web` linked, `API_INTERNAL_URL=https://telvyn-api.fly.dev` set for Production and Preview. The project's production branch remains `master`, so Git-triggered production builds start only after a merge; the live production deployment is now the Git-built `ac1df14` from `feat/production-platform` (the earlier CLI deployment was replaced after Root Directory was corrected).
-- `master` is 58 commits behind `feat/production-platform`. Pushing to `master` would auto-deploy that stale branch to production, so merge `feat/production-platform` (or change the Vercel production branch) before touching `master`.
+- Vercel signed in as `crastatelvin`; project `crastatelvins-projects/telvyn-web` linked, `API_INTERNAL_URL=https://telvyn-api.fly.dev` set for Production and Preview. The project's production branch is `master`; `feat/production-platform` was merged into `master` in `4c091c3`, and production is built from the latest `master` commit.
 - CLI deploys from `apps/web` no longer work with Root Directory `apps/web` ("The specified Root Directory \"apps/web\" does not exist"); use Git builds/promotion, or link the project at the repo root for CLI deploys.
-- `TELVYN_WEB_ORIGIN` now allows both `https://telvyn-web.vercel.app` and `https://telvyn-web.fly.dev` in `fly.toml` and `fly_secrets.py`. The live API still has the old Fly-only value until the next secrets update; the same-origin Vercel proxy does not exercise CORS, so the site works either way.
-- Audit on 2026-12-19 found no secrets in the repository (only `nak_live_...`-style placeholders in docs), the Neon project has only `telvyn_owner` and `telvyn_app` roles with the database owned by `telvyn_owner`, and the API still answers `/health` and `/ready` 200. Fly machine state could not be queried because no Fly token/login remains.
+- `TELVYN_WEB_ORIGIN` allows both `https://telvyn-web.vercel.app` and `https://telvyn-web.fly.dev` in `fly.toml` and `fly_secrets.py`. Recheck 2026-12-20: the live Fly secret was updated 2026-12-19T08:05:25Z and its digest matches the both-origins value (re-set via Fly MCP with the same digest, so no change was needed).
+- Audit on 2026-12-19 found no secrets in the repository (only `nak_live_...`-style placeholders in docs), the Neon project has `telvyn_owner` and `telvyn_app` roles with the database owned by `telvyn_owner`, and the API answers `/health` and `/ready` 200. Recheck 2026-12-20 via the Fly MCP: app `telvyn-api` has one started machine `683e79dce99018`; `/api/v1/ready` returns 200 when warm (database ok, redis ok, 27 adapters) and 503 after an idle cold start, as expected on the free trial.
+- Recheck 2026-12-20: Neon project `solitary-salad-30259986` still has two unused default branch credentials (`nak_live_0cf0...` AI gateway and `nak_live_c485...` object storage) alongside the active `telvyn-api` credential. The Neon MCP exposes `revoke_credential`; revocation is pending explicit user approval.
 - Branch `feat/production-platform` is pushed.
 
 ## Immediate user actions for the legacy deployment

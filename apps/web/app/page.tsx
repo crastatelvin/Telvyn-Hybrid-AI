@@ -40,7 +40,7 @@ const PROVIDERS = [
 
 const STATS = [
   { to: 27, suffix: "", label: "provider adapters behind one encrypted vault" },
-  { to: 19, suffix: "", label: "tables under PostgreSQL row-level security" },
+  { to: 22, suffix: "", label: "tables under PostgreSQL row-level security" },
   { to: 7, suffix: "", label: "BYOK embedding ecosystems, plus local" },
   { to: 0, suffix: "", label: "trackers, ads, or shared API keys" },
 ];
@@ -342,7 +342,8 @@ function QuickstartTerminal() {
     { prompt: true, text: "cp .env.example .env" },
     { prompt: true, text: "python3 infra/scripts/generate_secrets.py" },
     { prompt: true, text: "make up" },
-    { prompt: false, text: "✔ api, worker, web, postgres, redis, seaweedfs, searxng, neo4j" },
+    { prompt: true, text: "make up-graph    # optional: add Neo4j for Graph RAG" },
+    { prompt: false, text: "✔ api, worker, web, postgres, redis, seaweedfs, searxng" },
     { prompt: false, text: "→ open http://localhost and create the first owner account" },
   ];
   return (
@@ -579,8 +580,9 @@ export default function HomePage() {
               </h2>
               <p className="mt-4 text-sm leading-6 text-zinc-400">
                 The whole stack is one Compose project: Postgres with pgvector, Redis, SeaweedFS,
-                SearXNG, Neo4j, ClamAV, the API, the Arq worker, and the Next.js app behind Caddy.
-                No paid account is required to boot it, and there are no default credentials.
+                SearXNG, ClamAV, the API, the Arq worker, and the Next.js app behind Caddy;
+                Neo4j and Ollama are optional profiles. No paid account is required to boot it,
+                and there are no default credentials.
               </p>
               <p className="mt-3 text-sm leading-6 text-zinc-400">
                 Prefer managed pieces? The API runs on Fly.io against Neon Postgres, Upstash Redis,

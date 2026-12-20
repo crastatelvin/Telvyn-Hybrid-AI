@@ -147,6 +147,15 @@ make down        # stop the stack
 make backup      # Postgres + object storage archive in .backups/
 ```
 
+### Enable Graph RAG (optional)
+
+```bash
+make up-graph
+```
+
+This starts the core stack plus Neo4j Community, which graph extraction,
+multi-hop expansion, and the graph explorer need.
+
 ### Use a local model (optional)
 
 ```bash

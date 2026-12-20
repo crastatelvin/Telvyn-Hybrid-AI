@@ -38,16 +38,34 @@ const browser = await chromium.launch();
 for (const view of views) {
   const page = await browser.newPage({ viewport: view.viewport, deviceScaleFactor: 1 });
   await page.goto(`${base}${view.path}`, { waitUntil: "load", timeout: 60000 });
+  // The landing page waits for /auth/me before rendering; wait for real content
+  // so hash anchors exist before we scroll to them.
+  if (view.path.startsWith("/#")) {
+    await page.waitForSelector("h1", { timeout: 60000 });
+    await page.waitForSelector(`#${view.path.split("#")[1]}`, { state: "attached", timeout: 60000 });
+  } else if (view.path === "/") {
+    await page.waitForSelector("h1", { timeout: 60000 });
+  } else {
+    await page.waitForSelector("form", { timeout: 60000 });
+  }
   await page.waitForTimeout(1500);
-  // Hide the Next.js dev indicator so screenshots look like production.
-  await page.addStyleTag({ content: "nextjs-portal { display: none !important; }" });
+  // Hide the Next.js dev indicator and disable smooth scrolling for deterministic captures.
+  await page.addStyleTag({
+    content: "nextjs-portal { display: none !important; } html, body { scroll-behavior: auto !important; }",
+  });
   await settle(page);
   if (view.path.includes("#")) {
-    // Re-anchor after the scroll pass.
+    // Re-anchor after the scroll pass (direct scroll, no smooth animation).
     const anchor = view.path.split("#")[1];
-    await page.evaluate((id) => {
-      document.getElementById(id)?.scrollIntoView({ behavior: "instant", block: "start" });
+    const offset = await page.evaluate((id) => {
+      const el = document.getElementById(id);
+      if (!el) return null;
+      const target = Math.max(0, el.getBoundingClientRect().top + window.scrollY - 96);
+      window.scrollTo(0, target);
+      document.documentElement.scrollTop = target;
+      return Math.round(window.scrollY);
     }, anchor);
+    console.log(`  anchored #${anchor} at y=${offset}`);
     await page.waitForTimeout(1000);
   }
   await page.screenshot({ path: `${outDir}/${view.name}.png`, fullPage: view.fullPage });
