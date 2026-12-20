@@ -12,6 +12,7 @@ Provides a permissioned tool registry and real executable tools:
 - ``file_list`` / ``file_search`` / ``file_delete``: agent file lifecycle
 - ``schedule_task``: create a one-shot or recurring background run (approval required)
 - ``delegate_task``: run a read-only specialist sub-agent and return its answer
+- ``notify``: send a short message to the operator-configured webhook
 """
 
 from __future__ import annotations
@@ -1979,6 +1980,84 @@ class DelegateTaskTool(BaseTool):
         return result
 
 
+class NotifyTool(BaseTool):
+    """Send a short notification to the operator-configured webhook."""
+
+    name = "notify"
+    description = (
+        "Send a short notification (webhook) to the operator. Use when a long or "
+        "scheduled run finishes something worth surfacing."
+    )
+    risk = "low"
+    requires_approval = False
+    config_schema = {
+        "type": "object",
+        "properties": {
+            "message": {"type": "string", "description": "Notification text"},
+            "level": {
+                "type": "string",
+                "enum": ["info", "warning", "error"],
+                "default": "info",
+            },
+        },
+        "required": ["message"],
+    }
+
+    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        message = str(args.get("message") or "").strip()
+        if not message or len(message) > 4000:
+            raise ToolError("message must be 1-4000 characters", "INVALID_ARGS")
+        level = str(args.get("level") or "info")
+        if level not in {"info", "warning", "error"}:
+            level = "info"
+        return {"message": message, "level": level}
+
+    async def execute(
+        self,
+        session: AsyncSession,
+        run: AgentRun,
+        step: AgentStep,
+        args: dict[str, Any],
+        user: User | None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        del session, step, user
+        settings = settings or get_settings()
+        url = (settings.agent_notify_webhook_url or "").strip()
+        if not url:
+            raise ToolError(
+                "Notifications are not configured (TELVYN_AGENT_NOTIFY_WEBHOOK_URL).",
+                "TOOL_DISABLED",
+            )
+        allowed = _http_allowed_hosts(settings)
+        if not allowed:
+            raise ToolError(
+                "Notifications cannot run: no HTTP host allowlist is configured.",
+                "TOOL_DISABLED",
+            )
+        payload = {
+            "message": args["message"],
+            "level": args["level"],
+            "run_id": str(run.id),
+            "goal": (run.goal or "")[:500],
+            "status": run.status,
+        }
+        result = await _perform_http_request(
+            settings,
+            method="POST",
+            url=url,
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(payload),
+            max_chars=2000,
+            allowed=allowed,
+        )
+        return {
+            "status": "sent",
+            "status_code": result["status_code"],
+            "url": result["url"],
+        }
+
+
 class RememberTool(BaseTool):
     """Explicitly save a user or workspace memory (approval required)."""
 
@@ -2333,6 +2412,7 @@ tool_registry.register(FileWriteTool())
 tool_registry.register(FileDeleteTool())
 tool_registry.register(ScheduleTaskTool())
 tool_registry.register(DelegateTaskTool())
+tool_registry.register(NotifyTool())
 tool_registry.register(RememberTool())
 tool_registry.register(RecallTool())
 tool_registry.register(ForgetTool())

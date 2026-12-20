@@ -141,6 +141,9 @@ class Settings(BaseSettings):
     # Comma-separated host allowlist for the generic ``http_request`` agent
     # tool. Empty disables the tool. Entries match the host or any subdomain.
     agent_http_allowed_domains: str = Field("", alias="TELVYN_AGENT_HTTP_ALLOWED_DOMAINS")
+    # Operator-configured webhook for the ``notify`` agent tool. The host must
+    # also be in the HTTP allowlist above. Empty disables the tool.
+    agent_notify_webhook_url: str = Field("", alias="TELVYN_AGENT_NOTIFY_WEBHOOK_URL")
     # Named secrets for custom HTTP tools, as a JSON object. Tool header
     # templates reference these names; the DB never stores secret values.
     agent_tool_secrets: dict[str, str] = Field(

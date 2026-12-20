@@ -572,6 +572,82 @@ class TestAgentTools:
         assert injected.count("</untrusted_content>") == 1
         assert "&lt;/untrusted_content>" in injected
 
+    async def test_notify_tool_requires_configuration(self, settings):
+        from app.services.agents.tools import NotifyTool
+
+        tool = NotifyTool()
+        args = tool.validate_args({"message": "hello"})
+        with pytest.raises(ToolError) as excinfo:
+            await tool.execute(None, MagicMock(spec=AgentRun), None, args, None, settings)
+        assert excinfo.value.code == "TOOL_DISABLED"
+
+    async def test_notify_tool_posts_to_configured_webhook(self, settings, monkeypatch):
+        import json
+
+        import httpx
+
+        from app.services.agents.tools import NotifyTool
+
+        captured: dict = {}
+
+        def handler(request):
+            captured["method"] = request.method
+            captured["path"] = request.url.path
+            captured["body"] = json.loads(request.content)
+            return httpx.Response(
+                200, json={"ok": True}, headers={"content-type": "application/json"}
+            )
+
+        self._mock_http_egress(monkeypatch, settings, handler)
+        settings.agent_http_allowed_domains = "hooks.example.com"
+        settings.agent_notify_webhook_url = "https://hooks.example.com/notify"
+
+        run = MagicMock(spec=AgentRun)
+        run.id = uuid.uuid4()
+        run.goal = "Ship the release"
+        run.status = "completed"
+        tool = NotifyTool()
+        result = await tool.execute(
+            None,
+            run,
+            None,
+            tool.validate_args({"message": "release shipped", "level": "warning"}),
+            None,
+            settings,
+        )
+        assert result["status"] == "sent"
+        assert result["status_code"] == 200
+        assert captured["method"] == "POST"
+        assert captured["path"] == "/notify"
+        assert captured["body"] == {
+            "message": "release shipped",
+            "level": "warning",
+            "run_id": str(run.id),
+            "goal": "Ship the release",
+            "status": "completed",
+        }
+
+    async def test_notify_tool_rejects_unlisted_webhook(self, settings):
+        from app.services.agents.tools import NotifyTool
+
+        settings.agent_http_allowed_domains = "hooks.example.com"
+        settings.agent_notify_webhook_url = "https://evil.test/notify"
+        run = MagicMock(spec=AgentRun)
+        run.id = uuid.uuid4()
+        run.goal = "Goal"
+        run.status = "completed"
+        tool = NotifyTool()
+        with pytest.raises(ToolError) as excinfo:
+            await tool.execute(
+                None,
+                run,
+                None,
+                tool.validate_args({"message": "x"}),
+                None,
+                settings,
+            )
+        assert excinfo.value.code == "HOST_NOT_ALLOWED"
+
     async def test_graph_query_validation(self):
         from app.services.agents.tools import GraphQueryTool
 
