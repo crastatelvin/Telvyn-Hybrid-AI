@@ -2,8 +2,10 @@
 
 Provides a permissioned tool registry and real executable tools:
 - ``knowledge_search``: workspace hybrid (and optional graph) retrieval
+- ``graph_query``: read-only knowledge-graph search/entity/neighborhood/path
 - ``web_search``: SearXNG JSON API
 - ``web_fetch``: SSRF-protected page fetch and parse
+- ``http_request``: allowlisted HTTP(S) API calls (writes need approval)
 - ``document_read``: read an indexed workspace document
 - ``execute_code``: sandboxed Python execution (approval required)
 - ``file_read`` / ``file_write``: tenant/workspace-scoped object storage
@@ -12,11 +14,13 @@ Provides a permissioned tool registry and real executable tools:
 
 from __future__ import annotations
 
+import ipaddress
+import json
 import uuid
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -95,6 +99,15 @@ class BaseTool(ABC):
         if not isinstance(args, dict):
             raise ToolError("Tool arguments must be a JSON object", "INVALID_ARGS")
         return args
+
+    def approval_required(self, args: dict[str, Any]) -> bool:
+        """Whether this call needs human approval (static by default).
+
+        Tools whose risk depends on the arguments (for example a generic HTTP
+        tool where reads are safe and writes are not) override this.
+        """
+        del args
+        return self.requires_approval
 
     def to_schema(self) -> dict[str, Any]:
         """Return the provider-neutral OpenAI function schema for this tool."""
@@ -193,7 +206,7 @@ class ToolRegistry:
         except Exception as exc:
             raise ToolError(f"Invalid arguments: {exc}", "INVALID_ARGS") from exc
 
-        if tool.requires_approval and approved_approval_id is None:
+        if tool.approval_required(validated_args) and approved_approval_id is None:
             approval = AgentApproval(
                 org_id=run.org_id,
                 run_id=run.id,
@@ -524,6 +537,369 @@ class WebFetchTool(BaseTool):
             "content": text[:limit],
             "truncated": len(text) > limit,
         }
+
+
+class HttpRequestTool(BaseTool):
+    """Call an allowlisted HTTP(S) API with a chosen method, headers, and body.
+
+    Egress is restricted to ``TELVYN_AGENT_HTTP_ALLOWED_DOMAINS`` (host or
+    subdomain), DNS-pinned through the shared SSRF guard, and capped by
+    ``TELVYN_AGENT_WEB_FETCH_MAX_BYTES``. Mutating methods require approval.
+    Redirects are re-validated per hop and credentials are dropped when the
+    redirect leaves the original host.
+    """
+
+    name = "http_request"
+    description = (
+        "Call an allowlisted HTTP(S) API. Reads (GET/HEAD/OPTIONS) are "
+        "auto-approved; writes (POST/PUT/PATCH/DELETE) require human approval."
+    )
+    risk = "medium"
+    requires_approval = False
+    config_schema = {
+        "type": "object",
+        "properties": {
+            "method": {
+                "type": "string",
+                "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+                "default": "GET",
+            },
+            "url": {"type": "string", "description": "Absolute http(s) URL"},
+            "headers": {
+                "type": "object",
+                "description": "Optional request headers (Authorization is allowed)",
+                "additionalProperties": {"type": "string"},
+            },
+            "body": {"type": "string", "description": "Optional request body"},
+            "max_chars": {
+                "type": "integer",
+                "minimum": 500,
+                "maximum": 100000,
+                "default": 20000,
+            },
+        },
+        "required": ["url"],
+    }
+
+    def approval_required(self, args: dict[str, Any]) -> bool:
+        return str(args.get("method", "GET")).upper() not in {"GET", "HEAD", "OPTIONS"}
+
+    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        method = str(args.get("method", "GET")).upper()
+        if method not in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}:
+            raise ToolError(f"Unsupported HTTP method: {method}", "INVALID_ARGS")
+        url = str(args.get("url", "")).strip()
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise ToolError("URL must be an absolute http(s) URL", "INVALID_ARGS")
+        if parsed.username or parsed.password:
+            raise ToolError("URL cannot contain credentials", "INVALID_ARGS")
+
+        raw_headers = args.get("headers") or {}
+        if not isinstance(raw_headers, dict):
+            raise ToolError("headers must be an object of string values", "INVALID_ARGS")
+        if len(raw_headers) > 20:
+            raise ToolError("Too many request headers (max 20)", "INVALID_ARGS")
+        headers: dict[str, str] = {}
+        for raw_name, raw_value in raw_headers.items():
+            name = str(raw_name).strip()
+            if not name or not all(ch.isalnum() or ch == "-" for ch in name):
+                raise ToolError(f"Invalid header name: {raw_name!r}", "INVALID_ARGS")
+            if name.lower() in {
+                "host",
+                "content-length",
+                "transfer-encoding",
+                "connection",
+                "cookie",
+                "set-cookie",
+            }:
+                raise ToolError(f"Header '{name}' cannot be set by a tool", "INVALID_ARGS")
+            value = str(raw_value)
+            if "\r" in value or "\n" in value or len(value) > 2000:
+                raise ToolError(f"Invalid value for header '{name}'", "INVALID_ARGS")
+            headers[name] = value
+
+        body = args.get("body")
+        if body is not None:
+            if not isinstance(body, str):
+                raise ToolError("body must be a string", "INVALID_ARGS")
+            if len(body) > MAX_SOURCE_CHARS:
+                raise ToolError("Request body is too large", "BODY_TOO_LARGE")
+            if method in {"GET", "HEAD"}:
+                raise ToolError(f"{method} requests cannot have a body", "INVALID_ARGS")
+
+        max_chars = args.get("max_chars", 20000)
+        if (
+            not isinstance(max_chars, int)
+            or isinstance(max_chars, bool)
+            or max_chars < 500
+            or max_chars > 100000
+        ):
+            max_chars = 20000
+        return {
+            "method": method,
+            "url": url,
+            "headers": headers,
+            "body": body,
+            "max_chars": max_chars,
+        }
+
+    async def execute(
+        self,
+        session: AsyncSession,
+        run: AgentRun,
+        step: AgentStep,
+        args: dict[str, Any],
+        user: User | None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        del session, run, step, user
+        import httpx
+
+        from app.services.egress import build_client
+
+        settings = settings or get_settings()
+        allowed = _http_allowed_hosts(settings)
+        if not allowed:
+            raise ToolError(
+                "http_request is disabled: set TELVYN_AGENT_HTTP_ALLOWED_DOMAINS "
+                "to a comma-separated host allowlist.",
+                "TOOL_DISABLED",
+            )
+
+        method: str = args["method"]
+        url: str = args["url"]
+        headers: dict[str, str] = dict(args["headers"])
+        body: str | None = args["body"]
+        max_bytes = settings.agent_web_fetch_max_bytes
+
+        timeout = settings.agent_tool_timeout_seconds
+        async with build_client(allow_private=False, timeout=timeout) as client:
+            for _hop in range(_HTTP_MAX_REDIRECTS + 1):
+                await _validate_http_target(url, allowed)
+                try:
+                    async with client.stream(
+                        method,
+                        url,
+                        headers=headers,
+                        content=body.encode("utf-8") if body is not None else None,
+                    ) as response:
+                        status_code = response.status_code
+                        content_type = response.headers.get("content-type")
+                        location = response.headers.get("location")
+                        if status_code in _HTTP_REDIRECT_STATUSES and location:
+                            target = urljoin(url, location)
+                            if urlsplit(target).hostname != urlsplit(url).hostname:
+                                # Never forward credentials across hosts.
+                                headers = {}
+                            if status_code == 303 or (
+                                status_code in {301, 302} and method == "POST"
+                            ):
+                                method, body = "GET", None
+                            url = target
+                            continue
+
+                        data = bytearray()
+                        truncated = False
+                        async for chunk in response.aiter_bytes():
+                            remaining = max_bytes - len(data)
+                            if len(chunk) >= remaining:
+                                data.extend(chunk[:remaining])
+                                truncated = True
+                                break
+                            data.extend(chunk)
+                except httpx.HTTPError as exc:
+                    raise ToolError(
+                        f"HTTP request failed: {exc}", "HTTP_REQUEST_FAILED"
+                    ) from exc
+                break
+            else:
+                raise ToolError("Too many redirects", "TOO_MANY_REDIRECTS")
+
+        text = data.decode("utf-8", errors="replace")
+        clipped = text[: args["max_chars"]]
+        payload: dict[str, Any] = {
+            "method": method,
+            "url": url,
+            "status_code": status_code,
+            "content_type": content_type,
+            "body": clipped,
+            "truncated": truncated or len(text) > len(clipped),
+        }
+        if content_type and "json" in content_type.lower() and not payload["truncated"]:
+            try:
+                payload["json"] = json.loads(clipped)
+            except ValueError:
+                pass
+        return payload
+
+
+def _http_allowed_hosts(settings: Settings) -> list[str]:
+    raw = settings.agent_http_allowed_domains or ""
+    return [entry.strip().lower().rstrip(".") for entry in raw.split(",") if entry.strip()]
+
+
+def _http_host_allowed(host: str, allowed: list[str]) -> bool:
+    host = (host or "").lower().rstrip(".")
+    for entry in allowed:
+        try:
+            ipaddress.ip_address(entry)
+        except ValueError:
+            if host == entry or host.endswith("." + entry):
+                return True
+        else:
+            if host == entry:
+                return True
+    return False
+
+
+async def _validate_http_target(url: str, allowed: list[str]) -> None:
+    from app.services.rag.fetch import _validate_fetch_url  # noqa: PLC2701 - shared SSRF guard
+
+    host = urlsplit(url).hostname or ""
+    if not _http_host_allowed(host, allowed):
+        raise ToolError(
+            f"Host '{host}' is not in the http_request allowlist.", "HOST_NOT_ALLOWED"
+        )
+    try:
+        await _validate_fetch_url(url, allow_private=False)
+    except AppError as exc:
+        raise ToolError(exc.message, exc.code) from exc
+
+
+_HTTP_MAX_REDIRECTS = 3
+_HTTP_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+
+
+class GraphQueryTool(BaseTool):
+    """Read-only queries against this organization's knowledge graph."""
+
+    name = "graph_query"
+    description = (
+        "Query the organization's knowledge graph: search entities by text, "
+        "fetch one entity, expand a neighborhood, or find a path between two "
+        "entities. All IDs are entity UUIDs from a prior search result."
+    )
+    risk = "low"
+    requires_approval = False
+    config_schema = {
+        "type": "object",
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": ["search", "entity", "neighborhood", "path"],
+            },
+            "query": {"type": "string", "description": "Search text (action=search)"},
+            "entity_id": {"type": "string", "description": "Entity UUID"},
+            "target_entity_id": {
+                "type": "string",
+                "description": "Target entity UUID (action=path)",
+            },
+            "max_depth": {"type": "integer", "minimum": 1, "maximum": 8, "default": 2},
+            "max_nodes": {"type": "integer", "minimum": 1, "maximum": 500, "default": 200},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+        },
+        "required": ["action"],
+    }
+
+    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        action = str(args.get("action", "")).strip().lower()
+        if action not in {"search", "entity", "neighborhood", "path"}:
+            raise ToolError(
+                "action must be one of search, entity, neighborhood, path", "INVALID_ARGS"
+            )
+
+        def _int(name: str, default: int, low: int, high: int) -> int:
+            value = args.get(name, default)
+            if not isinstance(value, int) or isinstance(value, bool):
+                return default
+            return max(low, min(high, value))
+
+        result: dict[str, Any] = {
+            "action": action,
+            "max_depth": _int("max_depth", 2, 1, 8),
+            "max_nodes": _int("max_nodes", 200, 1, 500),
+            "limit": _int("limit", 10, 1, 50),
+        }
+        if action == "search":
+            query = str(args.get("query", "")).strip()
+            if not query:
+                raise ToolError("query is required for search", "INVALID_ARGS")
+            result["query"] = query[:500]
+            return result
+
+        def _entity(name: str) -> str:
+            try:
+                return str(uuid.UUID(str(args.get(name, "")).strip()))
+            except ValueError as exc:
+                raise ToolError(f"{name} must be a valid entity UUID", "INVALID_ARGS") from exc
+
+        result["entity_id"] = _entity("entity_id")
+        if action == "path":
+            result["target_entity_id"] = _entity("target_entity_id")
+        return result
+
+    async def execute(
+        self,
+        session: AsyncSession,
+        run: AgentRun,
+        step: AgentStep,
+        args: dict[str, Any],
+        user: User | None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        del session, step, user, settings
+        from dataclasses import asdict
+
+        from app.services.graph.store import get_graph_store_safe
+
+        org_id = str(run.org_id)
+        store = await get_graph_store_safe(org_id=org_id)
+        action = args["action"]
+        try:
+            if action == "search":
+                entities = await store.search_entities(
+                    org_id, args["query"], limit=args["limit"]
+                )
+                return {
+                    "action": "search",
+                    "query": args["query"],
+                    "backend": store.name,
+                    "entities": entities,
+                }
+            if action == "entity":
+                entity = await store.get_entity(org_id, args["entity_id"])
+                if entity is None:
+                    raise ToolError("Entity not found.", "ENTITY_NOT_FOUND")
+                return {"action": "entity", "backend": store.name, "entity": entity}
+            if action == "neighborhood":
+                neighborhood = await store.get_neighborhood(
+                    org_id,
+                    [args["entity_id"]],
+                    max_depth=min(args["max_depth"], 4),
+                    max_nodes=args["max_nodes"],
+                )
+                return {
+                    "action": "neighborhood",
+                    "backend": store.name,
+                    **asdict(neighborhood),
+                }
+            path = await store.find_path(
+                org_id,
+                args["entity_id"],
+                args["target_entity_id"],
+                max_depth=args["max_depth"],
+            )
+            return {
+                "action": "path",
+                "backend": store.name,
+                "source_entity_id": args["entity_id"],
+                "target_entity_id": args["target_entity_id"],
+                "found": path is not None,
+                "path": asdict(path) if path is not None else None,
+            }
+        finally:
+            await store.close()
 
 
 class DocumentReadTool(BaseTool):
@@ -1277,7 +1653,9 @@ def summarize_result_for_model(result: dict[str, Any]) -> str:
 tool_registry = ToolRegistry()
 tool_registry.register(WebSearchTool())
 tool_registry.register(WebFetchTool())
+tool_registry.register(HttpRequestTool())
 tool_registry.register(KnowledgeSearchTool())
+tool_registry.register(GraphQueryTool())
 tool_registry.register(DocumentReadTool())
 tool_registry.register(CodeExecutionTool())
 tool_registry.register(FileReadTool())

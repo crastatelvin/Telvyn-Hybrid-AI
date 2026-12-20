@@ -117,6 +117,9 @@ class Settings(BaseSettings):
     )
     agent_tool_timeout_seconds: float = Field(30.0, gt=0, alias="TELVYN_AGENT_TOOL_TIMEOUT_SECONDS")
     agent_web_fetch_max_bytes: int = Field(1_000_000, gt=0, alias="TELVYN_AGENT_WEB_FETCH_MAX_BYTES")
+    # Comma-separated host allowlist for the generic ``http_request`` agent
+    # tool. Empty disables the tool. Entries match the host or any subdomain.
+    agent_http_allowed_domains: str = Field("", alias="TELVYN_AGENT_HTTP_ALLOWED_DOMAINS")
     # When true, run/schedule execution is dispatched to the Arq worker and
     # /execute returns immediately; the caller polls GET /agents/runs/{id} or
     # follows the SSE event stream. Workers claim runs with a renewable lease

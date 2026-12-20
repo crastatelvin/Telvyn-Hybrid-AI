@@ -671,7 +671,9 @@ async def _execute_tool_call(
         step.completed_at = utcnow()
         return wrap_untrusted(f"tool:{tool_call.name}", {"error": f"Invalid arguments: {exc}"})
 
-    if approved_approval_id is None and (tool.requires_approval or state.requires_approval):
+    if approved_approval_id is None and (
+        tool.approval_required(validated_args) or state.requires_approval
+    ):
         # Create a real approval record and pause the run.
         approval = AgentApproval(
             org_id=run.org_id,

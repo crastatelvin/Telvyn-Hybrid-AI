@@ -85,8 +85,275 @@ class TestAgentTools:
         assert tool.requires_approval is False
         assert tool.risk == "low"
 
+    def test_http_request_validation_and_approval(self):
+        from app.services.agents.tools import HttpRequestTool
+
+        tool = HttpRequestTool()
+        read = tool.validate_args({"url": "https://api.example.com/v1", "method": "get"})
+        assert read["method"] == "GET"
+        assert tool.approval_required(read) is False
+        write = tool.validate_args(
+            {"url": "https://api.example.com/v1", "method": "POST", "body": "{}"}
+        )
+        assert tool.approval_required(write) is True
+
+        with pytest.raises(ToolError):
+            tool.validate_args({"url": "ftp://api.example.com"})
+        with pytest.raises(ToolError):
+            tool.validate_args({"url": "https://user:pass@api.example.com"})
+        with pytest.raises(ToolError):
+            tool.validate_args({"url": "https://api.example.com", "headers": {"Cookie": "x"}})
+        with pytest.raises(ToolError):
+            tool.validate_args(
+                {"url": "https://api.example.com", "headers": {"X-Test": "a\r\nb"}}
+            )
+        with pytest.raises(ToolError):
+            tool.validate_args({"url": "https://api.example.com", "method": "GET", "body": "x"})
+        with pytest.raises(ToolError):
+            tool.validate_args({"url": "https://api.example.com", "method": "TRACE"})
+
+    @staticmethod
+    def _mock_http_egress(monkeypatch, settings, handler):
+        import httpx
+
+        settings.agent_http_allowed_domains = "api.example.com,other.example.com"
+
+        async def _resolve(host, port):
+            return ["93.184.216.34"]
+
+        monkeypatch.setattr("app.services.egress.resolve_addresses", _resolve)
+
+        def _build_client(**kwargs):
+            del kwargs
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=5.0)
+
+        monkeypatch.setattr("app.services.egress.build_client", _build_client)
+
+    async def test_http_request_executes_allowlisted(self, settings, monkeypatch):
+        import httpx
+
+        from app.services.agents.tools import HttpRequestTool
+
+        seen: dict[str, str | None] = {}
+
+        def handler(request):
+            seen["host"] = request.url.host
+            seen["auth"] = request.headers.get("authorization")
+            return httpx.Response(
+                200, json={"ok": True}, headers={"content-type": "application/json"}
+            )
+
+        self._mock_http_egress(monkeypatch, settings, handler)
+        tool = HttpRequestTool()
+        args = tool.validate_args(
+            {"url": "https://api.example.com/v1/items", "headers": {"Authorization": "Bearer t"}}
+        )
+        result = await tool.execute(None, None, None, args, None, settings)
+        assert result["status_code"] == 200
+        assert result["json"] == {"ok": True}
+        assert seen == {"host": "api.example.com", "auth": "Bearer t"}
+
+    async def test_http_request_rejects_unlisted_host(self, settings):
+        from app.services.agents.tools import HttpRequestTool
+
+        settings.agent_http_allowed_domains = "api.example.com"
+        tool = HttpRequestTool()
+        args = tool.validate_args({"url": "https://evil.test/steal"})
+        with pytest.raises(ToolError) as excinfo:
+            await tool.execute(None, None, None, args, None, settings)
+        assert excinfo.value.code == "HOST_NOT_ALLOWED"
+
+    async def test_http_request_disabled_without_allowlist(self, settings):
+        from app.services.agents.tools import HttpRequestTool
+
+        settings.agent_http_allowed_domains = ""
+        tool = HttpRequestTool()
+        args = tool.validate_args({"url": "https://api.example.com/v1"})
+        with pytest.raises(ToolError) as excinfo:
+            await tool.execute(None, None, None, args, None, settings)
+        assert excinfo.value.code == "TOOL_DISABLED"
+
+    async def test_http_request_revalidates_redirect_targets(self, settings, monkeypatch):
+        import httpx
+
+        from app.services.agents.tools import HttpRequestTool
+
+        settings.agent_http_allowed_domains = "api.example.com"
+
+        def handler(request):
+            return httpx.Response(302, headers={"location": "https://evil.test/steal"})
+
+        self._mock_http_egress(monkeypatch, settings, handler)
+        tool = HttpRequestTool()
+        args = tool.validate_args({"url": "https://api.example.com/v1"})
+        with pytest.raises(ToolError) as excinfo:
+            await tool.execute(None, None, None, args, None, settings)
+        assert excinfo.value.code == "HOST_NOT_ALLOWED"
+
+    async def test_http_request_drops_credentials_on_cross_host_redirect(
+        self, settings, monkeypatch
+    ):
+        import httpx
+
+        from app.services.agents.tools import HttpRequestTool
+
+        seen: list[tuple[str | None, str | None]] = []
+
+        def handler(request):
+            seen.append((request.url.host, request.headers.get("authorization")))
+            if request.url.host == "api.example.com":
+                return httpx.Response(307, headers={"location": "https://other.example.com/next"})
+            return httpx.Response(200, text="ok")
+
+        self._mock_http_egress(monkeypatch, settings, handler)
+        tool = HttpRequestTool()
+        args = tool.validate_args(
+            {
+                "url": "https://api.example.com/v1",
+                "method": "POST",
+                "body": "{}",
+                "headers": {"Authorization": "Bearer t"},
+            }
+        )
+        result = await tool.execute(None, None, None, args, None, settings)
+        assert result["status_code"] == 200
+        assert seen == [("api.example.com", "Bearer t"), ("other.example.com", None)]
+
+    async def test_http_request_caps_response_bytes(self, settings, monkeypatch):
+        import httpx
+
+        from app.services.agents.tools import HttpRequestTool
+
+        settings.agent_web_fetch_max_bytes = 64
+
+        def handler(request):
+            return httpx.Response(200, text="x" * 500, headers={"content-type": "text/plain"})
+
+        self._mock_http_egress(monkeypatch, settings, handler)
+        tool = HttpRequestTool()
+        args = tool.validate_args({"url": "https://api.example.com/v1"})
+        result = await tool.execute(None, None, None, args, None, settings)
+        assert result["truncated"] is True
+        assert len(result["body"]) <= 64
+
+    async def test_graph_query_validation(self):
+        from app.services.agents.tools import GraphQueryTool
+
+        tool = GraphQueryTool()
+        assert tool.validate_args({"action": "search", "query": " deploy "})["query"] == "deploy"
+        entity_id = str(uuid.uuid4())
+        target_id = str(uuid.uuid4())
+        args = tool.validate_args(
+            {
+                "action": "path",
+                "entity_id": entity_id,
+                "target_entity_id": target_id,
+                "max_depth": 99,
+            }
+        )
+        assert args["entity_id"] == entity_id
+        assert args["target_entity_id"] == target_id
+        assert args["max_depth"] == 8
+        with pytest.raises(ToolError):
+            tool.validate_args({"action": "search"})
+        with pytest.raises(ToolError):
+            tool.validate_args({"action": "entity", "entity_id": "not-a-uuid"})
+        with pytest.raises(ToolError):
+            tool.validate_args({"action": "delete"})
+
+    async def test_graph_query_actions(self, monkeypatch):
+        from app.services.agents.tools import GraphQueryTool
+        from app.services.graph.store import GraphNeighborhood, GraphPath
+
+        class _FakeStore:
+            name = "fake"
+            closed = False
+
+            async def search_entities(self, org_id, query, entity_types=None, limit=25):
+                return [{"id": "e1", "name": query}]
+
+            async def get_entity(self, org_id, entity_id):
+                return {"id": entity_id, "name": "Thing"} if entity_id == self.entity_id else None
+
+            async def get_neighborhood(
+                self, org_id, seeds, max_depth=2, edge_types=None, max_nodes=200
+            ):
+                return GraphNeighborhood(
+                    seeds=[{"id": seeds[0]}],
+                    nodes=[{"id": "n1"}],
+                    edges=[],
+                    paths=[],
+                    truncated=False,
+                )
+
+            async def find_path(self, org_id, source, target, max_depth=4, edge_types=None):
+                return GraphPath(
+                    source_entity_id=source,
+                    target_entity_id=target,
+                    hops=[],
+                    length=0,
+                )
+
+            async def close(self):
+                self.closed = True
+
+        store = _FakeStore()
+        entity_id = str(uuid.uuid4())
+        target_id = str(uuid.uuid4())
+        store.entity_id = entity_id
+
+        async def _get_store(org_id=None):
+            return store
+
+        monkeypatch.setattr("app.services.graph.store.get_graph_store_safe", _get_store)
+        run = MagicMock(spec=AgentRun)
+        run.org_id = uuid.uuid4()
+        tool = GraphQueryTool()
+
+        search = await tool.execute(
+            None, run, None, tool.validate_args({"action": "search", "query": "deploy"}), None, None
+        )
+        assert search["backend"] == "fake"
+        assert search["entities"] == [{"id": "e1", "name": "deploy"}]
+
+        entity = await tool.execute(
+            None,
+            run,
+            None,
+            tool.validate_args({"action": "entity", "entity_id": entity_id}),
+            None,
+            None,
+        )
+        assert entity["entity"]["id"] == entity_id
+
+        hood = await tool.execute(
+            None,
+            run,
+            None,
+            tool.validate_args({"action": "neighborhood", "entity_id": entity_id}),
+            None,
+            None,
+        )
+        assert hood["seeds"] == [{"id": entity_id}]
+
+        path = await tool.execute(
+            None,
+            run,
+            None,
+            tool.validate_args(
+                {"action": "path", "entity_id": entity_id, "target_entity_id": target_id}
+            ),
+            None,
+            None,
+        )
+        assert path["found"] is True
+        assert path["path"]["target_entity_id"] == target_id
+        assert store.closed is True
+
     def test_registry_contains_builtin_tools(self):
         assert tool_registry.get("web_search") is not None
+        assert tool_registry.get("http_request") is not None
+        assert tool_registry.get("graph_query") is not None
         assert tool_registry.get("knowledge_search") is not None
         assert tool_registry.get("execute_code") is not None
         assert tool_registry.get("file_read") is not None
