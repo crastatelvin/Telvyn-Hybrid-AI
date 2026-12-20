@@ -558,3 +558,120 @@ async def test_run_agent_step_stops_when_run_is_paused(worker_ctx, monkeypatch):
         run = await session.get(AgentRun, run_id)
         result = await run_agent_step(session, run, None, [], settings, lease_token=token)
         assert result.status == "paused"
+
+
+class TestScheduleCadence:
+    async def test_tick_preserves_interval_phase_and_is_not_repeated(
+        self, worker_ctx, monkeypatch
+    ):
+        settings, sessionmaker = worker_ctx
+        from app.services.agents.leases import as_utc
+
+        now = utcnow()
+        original_next = now - timedelta(hours=3, minutes=30)
+        async with sessionmaker() as session:
+            org, user, workspace = await _make_workspace_and_user(session)
+            schedule = AgentSchedule(
+                org_id=org.id,
+                workspace_id=workspace.id,
+                user_id=user.id,
+                agent_type="general",
+                goal="Cadence goal",
+                interval_seconds=3600,
+                next_run_at=original_next,
+                enabled=True,
+            )
+            session.add(schedule)
+            await session.commit()
+            schedule_id = schedule.id
+
+        class _FakeRedis:
+            def __init__(self):
+                self.enqueued = []
+
+            async def enqueue_job(self, name, *args):
+                self.enqueued.append((name, args))
+                return object()
+
+        ctx = _FakeCtx(settings, sessionmaker)
+        ctx["redis"] = _FakeRedis()
+        result = await schedule_tick(ctx)
+        assert result["schedules_due"] == 1
+        assert len(result["runs"]) == 1
+        assert len(ctx["redis"].enqueued) == 1
+
+        async with sessionmaker() as session:
+            schedule = await session.get(AgentSchedule, schedule_id)
+            advanced = as_utc(schedule.next_run_at)
+            assert advanced > now
+            assert (advanced - as_utc(original_next)).total_seconds() % 3600 == 0
+
+        # Nothing is due again immediately: the window was claimed once.
+        second = await schedule_tick(ctx)
+        assert second["runs"] == []
+        assert len(ctx["redis"].enqueued) == 1
+
+    async def test_tick_catch_up_is_bounded(self, worker_ctx):
+        settings, sessionmaker = worker_ctx
+        settings.agent_schedule_catch_up = True
+        settings.agent_schedule_max_catchup = 3
+        now = utcnow()
+        async with sessionmaker() as session:
+            org, user, workspace = await _make_workspace_and_user(session)
+            session.add(
+                AgentSchedule(
+                    org_id=org.id,
+                    workspace_id=workspace.id,
+                    user_id=user.id,
+                    agent_type="general",
+                    goal="Catch-up goal",
+                    interval_seconds=3600,
+                    next_run_at=now - timedelta(hours=5, minutes=30),
+                    enabled=True,
+                )
+            )
+            await session.commit()
+
+        class _FakeRedis:
+            def __init__(self):
+                self.enqueued = []
+
+            async def enqueue_job(self, name, *args):
+                self.enqueued.append((name, args))
+                return object()
+
+        ctx = _FakeCtx(settings, sessionmaker)
+        ctx["redis"] = _FakeRedis()
+        result = await schedule_tick(ctx)
+        assert len(result["runs"]) == 3
+        assert len(ctx["redis"].enqueued) == 3
+
+    async def test_tick_disables_one_shot_schedule(self, worker_ctx):
+        settings, sessionmaker = worker_ctx
+        async with sessionmaker() as session:
+            org, user, workspace = await _make_workspace_and_user(session)
+            schedule = AgentSchedule(
+                org_id=org.id,
+                workspace_id=workspace.id,
+                user_id=user.id,
+                agent_type="general",
+                goal="One shot",
+                interval_seconds=None,
+                next_run_at=utcnow() - timedelta(minutes=1),
+                enabled=True,
+            )
+            session.add(schedule)
+            await session.commit()
+            schedule_id = schedule.id
+
+        class _FakeRedis:
+            async def enqueue_job(self, name, *args):
+                return object()
+
+        ctx = _FakeCtx(settings, sessionmaker)
+        ctx["redis"] = _FakeRedis()
+        result = await schedule_tick(ctx)
+        assert len(result["runs"]) == 1
+        async with sessionmaker() as session:
+            schedule = await session.get(AgentSchedule, schedule_id)
+            assert schedule.enabled is False

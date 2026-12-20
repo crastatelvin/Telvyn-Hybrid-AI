@@ -128,6 +128,14 @@ class Settings(BaseSettings):
     agent_max_concurrent_runs_per_workspace: int = Field(
         0, ge=0, alias="TELVYN_AGENT_MAX_CONCURRENT_RUNS_PER_WORKSPACE"
     )
+    # Schedules advance by whole intervals (cadence preserved). Catch-up runs
+    # missed windows, bounded by max_catchup, when enabled.
+    agent_schedule_catch_up: bool = Field(
+        False, alias="TELVYN_AGENT_SCHEDULE_CATCH_UP"
+    )
+    agent_schedule_max_catchup: int = Field(
+        3, ge=1, le=20, alias="TELVYN_AGENT_SCHEDULE_MAX_CATCHUP"
+    )
     # Optional planning/reflection/critic loop (per-run opt-in flags).
     agent_reflection_every_steps: int = Field(
         3, ge=0, alias="TELVYN_AGENT_REFLECTION_EVERY_STEPS"

@@ -10,7 +10,7 @@ from typing import Any
 from arq import cron
 from arq.connections import RedisSettings
 from opentelemetry import trace
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from app.config import Settings
 from app.db import create_engine, create_sessionmaker, set_session_factory, tenant_scope, utcnow
@@ -236,72 +236,102 @@ async def recover_runs(ctx: dict[str, Any]) -> dict[str, Any]:
 async def schedule_tick(ctx: dict[str, Any]) -> dict[str, Any]:
     """Cron job: enqueue a ``run_agent`` job for every due schedule.
 
-    Due = enabled and ``next_run_at <= now``. After creating the run the
-    schedule's ``last_run_at`` is advanced and ``next_run_at`` is moved forward
-    by ``interval_seconds`` (one-shot schedules are disabled).
+    Due = enabled and ``next_run_at <= now``. Each due window is claimed with
+    a conditional update, so concurrent ticks cannot enqueue the same window
+    twice. ``next_run_at`` advances by whole intervals from the previous value
+    (preserving cadence and skipping missed windows); with
+    ``TELVYN_AGENT_SCHEDULE_CATCH_UP`` a bounded number of missed windows are
+    also run. One-shot schedules are disabled after firing.
     """
     settings = ctx["settings"]
     sessionmaker = ctx["sessionmaker"]
     enqueued = 0
+    now = utcnow()
 
     # Fetch due schedules under the bootstrap/system scope.
     async with sessionmaker() as session:
         async with tenant_scope(system=True):
             stmt = select(AgentSchedule).where(
                 AgentSchedule.enabled.is_(True),
-                AgentSchedule.next_run_at <= utcnow(),
+                AgentSchedule.next_run_at <= now,
             )
             due = list((await session.execute(stmt)).scalars().all())
 
     results: list[str] = []
     for sched in due:
-        run = None
-        run_id: uuid.UUID | None = None
+        run_ids: list[uuid.UUID] = []
         async with sessionmaker() as session:
             async with tenant_scope(org_id=sched.org_id):
                 schedule = await session.get(AgentSchedule, sched.id)
                 if schedule is None or not schedule.enabled:
                     continue
-
-                run = await create_agent_run(
-                    session,
-                    org_id=schedule.org_id,
-                    workspace_id=schedule.workspace_id,
-                    user_id=schedule.user_id,
-                    agent_type=schedule.agent_type,
-                    provider=schedule.provider,
-                    model=schedule.model,
-                    goal=schedule.goal,
-                    context=schedule.context,
-                    schedule_id=schedule.id,
-                    max_steps=schedule.max_steps,
-                    max_tokens=schedule.max_tokens,
-                    max_cost_usd=schedule.max_cost_usd,
-                    requires_approval=schedule.requires_approval,
-                    max_attempts=settings.agent_max_attempts,
-                )
-
-                schedule.last_run_at = utcnow()
-                if schedule.interval_seconds is not None:
-                    schedule.next_run_at = utcnow() + timedelta(
-                        seconds=schedule.interval_seconds
-                    )
+                current_next = as_utc(schedule.next_run_at)
+                if current_next > now:
+                    continue
+                interval = schedule.interval_seconds
+                missed = 0
+                if interval is not None:
+                    next_at = current_next + timedelta(seconds=interval)
+                    while next_at <= now:
+                        missed += 1
+                        next_at += timedelta(seconds=interval)
                 else:
-                    # One-shot schedule: disable after firing.
-                    schedule.enabled = False
+                    next_at = current_next
 
+                total = 1
+                if interval is not None and settings.agent_schedule_catch_up:
+                    total = min(1 + missed, settings.agent_schedule_max_catchup)
+
+                # Claim this due window atomically: a concurrent tick that read
+                # the same snapshot updates 0 rows and skips it.
+                claimed = await session.execute(
+                    update(AgentSchedule)
+                    .where(
+                        AgentSchedule.id == schedule.id,
+                        AgentSchedule.enabled.is_(True),
+                        AgentSchedule.next_run_at == schedule.next_run_at,
+                    )
+                    .values(
+                        last_run_at=now,
+                        next_run_at=next_at,
+                        enabled=False if interval is None else True,
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                if (claimed.rowcount or 0) != 1:
+                    continue
+
+                for _ in range(total):
+                    run = await create_agent_run(
+                        session,
+                        org_id=schedule.org_id,
+                        workspace_id=schedule.workspace_id,
+                        user_id=schedule.user_id,
+                        agent_type=schedule.agent_type,
+                        provider=schedule.provider,
+                        model=schedule.model,
+                        goal=schedule.goal,
+                        context=schedule.context,
+                        schedule_id=schedule.id,
+                        max_steps=schedule.max_steps,
+                        max_tokens=schedule.max_tokens,
+                        max_cost_usd=schedule.max_cost_usd,
+                        requires_approval=schedule.requires_approval,
+                        max_attempts=settings.agent_max_attempts,
+                    )
+                    # Marks the dispatch window so the recovery scan can
+                    # requeue the run if enqueueing fails.
+                    run.queued_at = now
+                    run_ids.append(run.id)
                 await session.commit()
-                run_id = run.id
-                run = None
-        if run_id is None:
-            continue
-        results.append(str(run_id))
 
-        try:
-            await enqueue_agent_run(settings, run_id, pool=ctx.get("redis"))
-            enqueued += 1
-        except Exception:  # noqa: BLE001 - a stranded job is recovered by the recovery scan
-            logger.warning("could not enqueue scheduled run %s", run_id, exc_info=True)
+        for run_id in run_ids:
+            results.append(str(run_id))
+            try:
+                await enqueue_agent_run(settings, run_id, pool=ctx.get("redis"))
+                enqueued += 1
+            except Exception:  # noqa: BLE001 - stranded jobs are recovered by the recovery scan
+                logger.warning("could not enqueue scheduled run %s", run_id, exc_info=True)
 
     logger.info("schedule_tick enqueued %s/%s agent runs", enqueued, len(results))
     return {"schedules_due": len(due), "runs": results, "enqueued": enqueued}
