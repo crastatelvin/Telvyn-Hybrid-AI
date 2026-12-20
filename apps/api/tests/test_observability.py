@@ -7,6 +7,8 @@ import base64
 import httpx
 import pytest
 from fastapi import FastAPI
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -52,6 +54,7 @@ async def test_sqlalchemy_query_emits_span(memory_exporter) -> None:
         service_name="telvyn-test",
         engine=engine,
         tracer_provider=provider,
+        meter_provider=MeterProvider(metric_readers=[InMemoryMetricReader()]),
     )
     assert shutdown is not None
     try:
@@ -83,6 +86,7 @@ async def test_fastapi_request_emits_span(
         service_name="telvyn-test",
         app=app,
         tracer_provider=provider,
+        meter_provider=MeterProvider(metric_readers=[InMemoryMetricReader()]),
     )
     assert shutdown is not None
     try:
@@ -106,3 +110,63 @@ async def test_fastapi_request_emits_span(
         assert any(name.startswith("GET /ping http send") for name in names)
     finally:
         shutdown()
+
+class _FakeInstrument:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.values: list[tuple[float, dict | None]] = []
+
+    def add(self, value, attributes=None):
+        self.values.append((value, attributes))
+
+    def record(self, value, attributes=None):
+        self.values.append((value, attributes))
+
+
+class _FakeMeter:
+    def __init__(self) -> None:
+        self.instruments: dict[str, _FakeInstrument] = {}
+
+    def _instrument(self, name: str) -> _FakeInstrument:
+        return self.instruments.setdefault(name, _FakeInstrument(name))
+
+    def create_counter(self, name, unit="1", description=""):
+        del unit, description
+        return self._instrument(name)
+
+    def create_histogram(self, name, unit="1", description=""):
+        del unit, description
+        return self._instrument(name)
+
+
+def test_agent_metrics_record_expected_instruments(monkeypatch) -> None:
+    from app.services.agents import metrics as agent_metrics
+
+    meter = _FakeMeter()
+    provider = object()
+    monkeypatch.setattr(agent_metrics.metrics, "get_meter_provider", lambda: provider)
+    monkeypatch.setattr(agent_metrics.metrics, "get_meter", lambda name: meter)
+
+    agent_metrics.record_tool_call("graph_query", "ok", 12)
+    agent_metrics.record_llm_call("ollama", "llama3", 42, 0.5)
+    agent_metrics.record_run_status("completed")
+    agent_metrics.record_retry()
+    agent_metrics.record_recovery("requeued")
+
+    assert meter.instruments["agent.tool.calls"].values == [
+        (1, {"agent.tool.name": "graph_query", "agent.tool.status": "ok"})
+    ]
+    assert meter.instruments["agent.tool.duration"].values == [
+        (12, {"agent.tool.name": "graph_query", "agent.tool.status": "ok"})
+    ]
+    llm_attrs = {"gen_ai.provider.name": "ollama", "gen_ai.request.model": "llama3"}
+    assert meter.instruments["agent.llm.calls"].values == [(1, llm_attrs)]
+    assert meter.instruments["agent.llm.tokens"].values == [(42, llm_attrs)]
+    assert meter.instruments["agent.llm.cost_usd"].values == [(0.5, llm_attrs)]
+    assert meter.instruments["agent.runs"].values == [
+        (1, {"agent.run.status": "completed"})
+    ]
+    assert meter.instruments["agent.retries"].values == [(1, None)]
+    assert meter.instruments["agent.recovery"].values == [
+        (1, {"agent.recovery.outcome": "requeued"})
+    ]

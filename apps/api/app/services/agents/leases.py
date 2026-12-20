@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import Settings
 from app.db import tenant_scope, utcnow
 from app.errors import ProviderError
+from app.services.agents.metrics import record_recovery
 from app.services.agents.models import AgentRun, AgentStep
 from app.services.audit import record_audit
 
@@ -477,6 +478,8 @@ async def recover_stale_runs(
                 meta={"attempt": run.attempt, "max_attempts": run.max_attempts},
             )
             failed.append(run.id)
+            record_recovery("failed")
+            record_recovery("failed")
             continue
 
         previous_owner = run.lease_owner
@@ -516,6 +519,7 @@ async def recover_stale_runs(
             meta={"attempt": run.attempt, "previous_owner": previous_owner},
         )
         requeued.append(run.id)
+        record_recovery("requeued")
 
     # Pending/approved runs that exhausted attempts without reaching a terminal
     # state (for example a manual row edit) should fail rather than linger.
@@ -575,6 +579,7 @@ async def recover_stale_runs(
         if run_id not in seen:
             seen.add(run_id)
             requeued.append(run_id)
+            record_recovery("requeued")
 
     await session.flush()
     return RecoverySummary(requeued=requeued, failed=failed)

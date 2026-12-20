@@ -13,11 +13,14 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from opentelemetry import trace
+from opentelemetry import metrics, trace
+from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -67,11 +70,12 @@ def setup_telemetry(
     engine: AsyncEngine | None = None,
     app: FastAPI | None = None,
     tracer_provider: TracerProvider | None = None,
+    meter_provider: MeterProvider | None = None,
 ) -> Callable[[], None] | None:
     """Instrument the app/worker and return a shutdown/flush callable.
 
-    Passing ``tracer_provider`` is a test seam that replaces the OTLP exporter
-    with an in-memory exporter; production calls omit it.
+    Passing ``tracer_provider``/``meter_provider`` is a test seam that replaces
+    the OTLP exporters with in-memory ones; production calls omit them.
     """
     if not settings.otel_enabled:
         return None
@@ -79,6 +83,28 @@ def setup_telemetry(
     if tracer_provider is None:
         tracer_provider = _build_provider(settings, service_name)
         trace.set_tracer_provider(tracer_provider)
+
+    if meter_provider is None:
+        endpoint = settings.otel_endpoint.strip().rstrip("/")
+        if endpoint.endswith("/v1/traces"):
+            endpoint = endpoint[: -len("/v1/traces")]
+        if endpoint:
+            reader = PeriodicExportingMetricReader(
+                OTLPMetricExporter(endpoint=f"{endpoint}/v1/metrics", timeout=5),
+                export_interval_millis=settings.otel_metrics_interval_ms,
+            )
+            meter_provider = MeterProvider(
+                resource=Resource.create(
+                    {"service.name": service_name, "deployment.environment": settings.env}
+                ),
+                metric_readers=[reader],
+            )
+            metrics.set_meter_provider(meter_provider)
+        else:
+            logger.warning(
+                "TELVYN_OTEL_ENABLED=true but TELVYN_OTEL_ENDPOINT is empty; "
+                "metrics will be recorded but not exported"
+            )
 
     if app is not None:
         FastAPIInstrumentor.instrument_app(app, tracer_provider=tracer_provider)
@@ -110,7 +136,12 @@ def setup_telemetry(
         try:
             tracer_provider.shutdown()
         except Exception:  # noqa: BLE001 - best-effort flush on shutdown
-            logger.debug("OpenTelemetry shutdown failed", exc_info=True)
+            logger.debug("OpenTelemetry tracer shutdown failed", exc_info=True)
+        if meter_provider is not None:
+            try:
+                meter_provider.shutdown()
+            except Exception:  # noqa: BLE001 - best-effort flush on shutdown
+                logger.debug("OpenTelemetry meter shutdown failed", exc_info=True)
 
     return shutdown
 

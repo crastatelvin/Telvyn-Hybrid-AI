@@ -54,6 +54,11 @@ from app.services.agents.memory import (
     recall_memories,
     serialize_memory,
 )
+from app.services.agents.metrics import (
+    record_llm_call,
+    record_retry,
+    record_run_status,
+)
 from app.services.agents.models import (
     AgentApproval,
     AgentRun,
@@ -893,6 +898,7 @@ async def _auxiliary_llm_call(
     tokens, cost = _track_usage(
         state, result, settings, provider=provider_name, model=model_name
     )
+    record_llm_call(provider_name, model_name, tokens, cost)
     step.status = "completed"
     step.tokens_used = tokens
     step.cost_usd = cost
@@ -1298,7 +1304,8 @@ async def _run_agent_loop(
                 )
                 if fresh is None:  # pragma: no cover - row deleted mid-run
                     await session.refresh(run)
-                    return run
+                    fresh = run
+                record_run_status("paused")
                 return fresh
             elif lease_token is not None and db_status != "running":
                 # Another process finalized or reassigned this run.
@@ -1419,6 +1426,7 @@ async def _run_agent_loop(
             tokens, cost = _track_usage(
                 state, result, settings, provider=provider_name, model=model_name
             )
+            record_llm_call(provider_name, model_name, tokens, cost)
             llm_step.status = "completed"
             llm_step.tokens_used = tokens
             llm_step.cost_usd = cost
@@ -1703,6 +1711,7 @@ async def _run_agent_loop(
                 },
             )
             await session.commit()
+            record_retry()
         except LeaseLostError:
             await session.rollback()
             raise
@@ -1722,6 +1731,7 @@ async def _run_agent_loop(
         await session.rollback()
         raise
 
+    record_run_status(run.status)
     return run
 
 

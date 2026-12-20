@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     otel_endpoint: str = Field("", alias="TELVYN_OTEL_ENDPOINT")
     otel_service_name: str = Field("telvyn-api", alias="TELVYN_OTEL_SERVICE_NAME")
     otel_sampler_rate: float = Field(1.0, gt=0, le=1, alias="TELVYN_OTEL_SAMPLER_RATE")
+    otel_metrics_interval_ms: int = Field(
+        60000, gt=0, alias="TELVYN_OTEL_METRICS_INTERVAL_MS"
+    )
 
     web_origin: str = Field("http://localhost:3000", alias="TELVYN_WEB_ORIGIN")
     cookie_secure: bool = Field(False, alias="TELVYN_COOKIE_SECURE")

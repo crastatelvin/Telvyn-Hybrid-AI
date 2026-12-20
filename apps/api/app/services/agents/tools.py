@@ -43,6 +43,7 @@ from app.services.agents.memory import (
     save_memory,
     serialize_memory,
 )
+from app.services.agents.metrics import record_tool_call
 from app.services.agents.models import (
     AgentApproval,
     AgentMemory,
@@ -361,6 +362,7 @@ class ToolRegistry:
             or resolved_settings.agent_tool_timeout_seconds
         )
         tracer = trace.get_tracer("telvyn.agents")
+        status_label = "ok"
         try:
             try:
                 with tracer.start_as_current_span("agent.tool") as span:
@@ -398,6 +400,7 @@ class ToolRegistry:
             session.add(invocation)
             return result
         except ToolError as exc:
+            status_label = "error"
             latency_ms = int((utcnow() - started).total_seconds() * 1000)
             session.add(
                 AgentToolInvocation(
@@ -416,6 +419,7 @@ class ToolRegistry:
             )
             raise
         except Exception as exc:  # noqa: BLE001 - record failure for audit, surface typed tool error
+            status_label = "error"
             latency_ms = int((utcnow() - started).total_seconds() * 1000)
             session.add(
                 AgentToolInvocation(
@@ -435,6 +439,12 @@ class ToolRegistry:
             raise ToolError(
                 f"Tool '{tool_name}' failed unexpectedly.", "TOOL_EXECUTION_FAILED"
             ) from exc
+        finally:
+            record_tool_call(
+                tool_name,
+                status_label,
+                int((utcnow() - started).total_seconds() * 1000),
+            )
 
 
 # ===================== Built-in Tools =====================
