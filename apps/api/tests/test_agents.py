@@ -334,7 +334,13 @@ class TestAgentAPI:
         }, headers=member_headers)
         assert resp.status_code == 403
 
-    async def test_agent_run_execute_pending(self, client: httpx.AsyncClient, auth_headers: dict, workspace_id: str, monkeypatch: pytest.MonkeyPatch):
+    async def test_agent_run_execute_pending(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
         # Monkeypatch the provider so no real upstream call is made.
         class _FakeAgentProvider:
             async def complete_with_tools(self, messages, tools, model, *, max_tokens, temperature):
@@ -358,6 +364,255 @@ class TestAgentAPI:
         data = resp.json()
         # Status should change from pending to running/completed
         assert data["status"] in ("running", "waiting_approval", "completed")
+
+
+    @staticmethod
+    def _sequence_provider() -> object:
+        from app.services.providers.base import CompletionResult, ToolCall
+
+        state = {"calls": 0}
+
+        class _Provider:
+            supports_tools = True
+
+            async def complete_with_tools(
+                self, messages, tools, model, *, max_tokens, temperature
+            ):
+                state["calls"] += 1
+                if state["calls"] == 1:
+                    return CompletionResult(
+                        content="",
+                        tool_calls=[
+                            ToolCall(
+                                id="call_1",
+                                name="file_write",
+                                arguments={"object_key": "plan.txt", "content": "hello"},
+                            )
+                        ],
+                    )
+                return CompletionResult(content="All done.")
+
+        return _Provider()
+
+    async def test_approval_allow_via_decide_resumes_tool(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        provider = self._sequence_provider()
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider", lambda *a, **k: provider
+        )
+        create = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={"agent_type": "general", "goal": "Write a file"},
+            headers=auth_headers,
+        )
+        assert create.status_code == 201, create.text
+        run_id = create.json()["id"]
+
+        executed = await client.post(
+            f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert executed.status_code == 200, executed.text
+        assert executed.json()["status"] == "waiting_approval"
+
+        approvals = (
+            await client.get(
+                f"/api/v1/agents/runs/{run_id}/approvals?workspace_id={workspace_id}",
+                headers=auth_headers,
+            )
+        ).json()
+        assert len(approvals) == 1
+        approval_id = approvals[0]["id"]
+        assert approvals[0]["action"] == "pending"
+
+        decided = await client.post(
+            f"/api/v1/agents/approvals/{approval_id}/decide?workspace_id={workspace_id}",
+            json={"action": "allow"},
+            headers=auth_headers,
+        )
+        assert decided.status_code == 200, decided.text
+        assert decided.json()["action"] == "allow"
+
+        detail = (
+            await client.get(
+                f"/api/v1/agents/runs/{run_id}?workspace_id={workspace_id}",
+                headers=auth_headers,
+            )
+        ).json()
+        assert detail["status"] == "completed", detail
+        assert detail["result"]["content"] == "All done."
+        assert any(
+            step["kind"] == "approval" and step["status"] == "completed"
+            for step in detail["steps"]
+        )
+        tool_steps = [step for step in detail["steps"] if step["kind"] == "tool"]
+        assert tool_steps and tool_steps[-1]["status"] == "completed"
+
+        invocations = (
+            await client.get(
+                f"/api/v1/agents/runs/{run_id}/invocations?workspace_id={workspace_id}",
+                headers=auth_headers,
+            )
+        ).json()
+        assert len(invocations) == 1
+        assert invocations[0]["tool_name"] == "file_write"
+        assert invocations[0]["approved"] is True
+
+    async def test_approval_deny_via_resume_without_approval_id(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        provider = self._sequence_provider()
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider", lambda *a, **k: provider
+        )
+        create = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={"agent_type": "general", "goal": "Write a file"},
+            headers=auth_headers,
+        )
+        run_id = create.json()["id"]
+        executed = await client.post(
+            f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert executed.json()["status"] == "waiting_approval"
+
+        resumed = await client.post(
+            f"/api/v1/agents/runs/{run_id}/resume?workspace_id={workspace_id}",
+            json={"action": "deny", "reason": "not allowed"},
+            headers=auth_headers,
+        )
+        assert resumed.status_code == 200, resumed.text
+        assert resumed.json()["status"] == "rejected"
+
+        detail = (
+            await client.get(
+                f"/api/v1/agents/runs/{run_id}?workspace_id={workspace_id}",
+                headers=auth_headers,
+            )
+        ).json()
+        assert detail["status"] == "rejected"
+        assert detail["result"]["summary"] == "Approval denied"
+        tool_steps = [step for step in detail["steps"] if step["kind"] == "tool"]
+        assert tool_steps and tool_steps[-1]["status"] == "skipped"
+        assert any(
+            step["kind"] == "approval" and step["status"] == "skipped"
+            for step in detail["steps"]
+        )
+
+    async def test_provider_without_tool_support_fails_cleanly(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        class _NoToolsProvider:
+            supports_tools = False
+
+            async def complete_with_tools(self, *args, **kwargs):
+                raise AssertionError("should not be called")
+
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider",
+            lambda *a, **k: _NoToolsProvider(),
+        )
+        create = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={"agent_type": "general", "goal": "Tool test"},
+            headers=auth_headers,
+        )
+        run_id = create.json()["id"]
+        executed = await client.post(
+            f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert executed.status_code == 200
+        assert executed.json()["status"] == "failed"
+        assert "does not support tool calling" in executed.json()["error"]
+
+    async def test_execute_enqueues_when_async_enabled(
+        self,
+        client: httpx.AsyncClient,
+        application,
+        auth_headers: dict,
+        workspace_id: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        enqueued: list[str] = []
+
+        async def _fake_enqueue(settings, run_id, *, pool=None):
+            enqueued.append(str(run_id))
+
+        monkeypatch.setattr("app.routers.agents.enqueue_agent_run", _fake_enqueue)
+        application.state.settings.agent_async_execution = True
+        try:
+            create = await client.post(
+                f"/api/v1/agents/runs?workspace_id={workspace_id}",
+                json={"agent_type": "general", "goal": "Queued run"},
+                headers=auth_headers,
+            )
+            run_id = create.json()["id"]
+            executed = await client.post(
+                f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+                headers=auth_headers,
+            )
+            assert executed.status_code == 200
+            assert executed.json()["status"] == "pending"
+            assert enqueued == [run_id]
+        finally:
+            application.state.settings.agent_async_execution = False
+
+    async def test_viewer_cannot_create_or_execute_runs(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        application,
+    ):
+        from sqlalchemy import select
+
+        await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "agent_viewer@example.com",
+                "password": "testpassword123",
+                "name": "Viewer",
+            },
+        )
+        async with application.state.sessionmaker() as session:
+            ws = (
+                await session.execute(select(Workspace).where(Workspace.id == uuid.UUID(workspace_id)))
+            ).scalar_one()
+            viewer = (await session.execute(select(User).where(User.email == "agent_viewer@example.com"))).scalar_one()
+            session.add(Membership(org_id=ws.org_id, user_id=viewer.id, role="viewer"))
+            await session.commit()
+        resp = await client.post(
+            "/api/v1/auth/login",
+            json={"email": "agent_viewer@example.com", "password": "testpassword123"},
+        )
+        token = resp.cookies.get("telvyn_session")
+        csrf = resp.cookies.get("telvyn_csrf")
+        viewer_headers = {
+            "Cookie": f"telvyn_session={token}; telvyn_csrf={csrf}",
+            "X-CSRF-Token": csrf,
+            "X-Org-ID": str(ws.org_id),
+        }
+        denied = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={"agent_type": "general", "goal": "should fail"},
+            headers=viewer_headers,
+        )
+        assert denied.status_code == 403
 
 
 class TestAgentStateMachine:
@@ -402,6 +657,31 @@ class TestAgentStateMachine:
             state.status = "completed"
 
         assert state.status == "completed"
+
+
+    async def test_build_agent_adapter_uses_run_workspace(
+        self, application, monkeypatch: pytest.MonkeyPatch
+    ):
+        from app.services.agents import state_machine
+
+        captured: dict = {}
+
+        async def fake_resolve(session, *, org_id, workspace_id, provider):
+            captured.update(org_id=org_id, workspace_id=workspace_id, provider=provider)
+            return None
+
+        monkeypatch.setattr(state_machine, "resolve_credential", fake_resolve)
+        org_id = uuid.uuid4()
+        workspace_id = uuid.uuid4()
+        async with application.state.sessionmaker() as session:
+            await state_machine._build_agent_adapter(
+                session, application.state.settings, org_id, workspace_id, "openai"
+            )
+        assert captured == {
+            "org_id": org_id,
+            "workspace_id": workspace_id,
+            "provider": "openai",
+        }
 
 
 class TestAgentSchemas:

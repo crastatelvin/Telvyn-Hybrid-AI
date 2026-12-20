@@ -40,7 +40,6 @@ from app.services.agents.models import (
 )
 from app.services.agents.tools import (
     ToolApprovalRequired,
-    ToolError,
     summarize_result_for_model,
     tool_registry,
 )
@@ -80,6 +79,7 @@ class AgentState(BaseModel):
 
     # Runtime state
     step_count: int = 0
+    next_step_number: int = 1
     tokens_used: int = 0
     cost_usd: float = 0.0
     started_at: datetime | None = None
@@ -91,6 +91,7 @@ class AgentState(BaseModel):
         "approved",
         "rejected",
         "completed",
+        "budget_exhausted",
         "failed",
         "cancelled",
     ] = "pending"
@@ -105,6 +106,9 @@ class AgentState(BaseModel):
     pending_approval_id: uuid.UUID | None = None
     pending_tool_name: str | None = None
     pending_tool_args: dict[str, Any] | None = None
+    pending_tool_call_id: str | None = None
+    pending_step_id: uuid.UUID | None = None
+    pending_remaining_tool_calls: list[dict[str, Any]] = Field(default_factory=list)
 
     # Final result
     result: dict[str, Any] | None = None
@@ -215,9 +219,10 @@ class _CancelRequested(Exception):
 
 def _check_budget(state: AgentState, settings: Settings) -> None:
     if state.step_count >= state.max_steps:
-        state.status = "completed"
+        state.status = "budget_exhausted"
         state.result = {
             "summary": "Max steps reached",
+            "reason": "max_steps",
             "steps": state.step_count,
             "tokens_used": state.tokens_used,
             "cost_usd": state.cost_usd,
@@ -225,18 +230,20 @@ def _check_budget(state: AgentState, settings: Settings) -> None:
         raise _BudgetExhausted()
 
     if state.tokens_used >= state.max_tokens:
-        state.status = "completed"
+        state.status = "budget_exhausted"
         state.result = {
             "summary": "Token budget exceeded",
+            "reason": "max_tokens",
             "tokens_used": state.tokens_used,
             "cost_usd": state.cost_usd,
         }
         raise _BudgetExhausted()
 
     if state.max_cost_usd is not None and state.cost_usd >= state.max_cost_usd:
-        state.status = "completed"
+        state.status = "budget_exhausted"
         state.result = {
             "summary": "Cost budget exceeded",
+            "reason": "max_cost_usd",
             "cost_usd": state.cost_usd,
             "tokens_used": state.tokens_used,
         }
@@ -348,13 +355,17 @@ def _update_run_from_state(run: AgentRun, state: AgentState) -> None:
 # ===================== Provider / Tool Helpers =====================
 
 async def _build_agent_adapter(
-    session: AsyncSession, settings: Settings, org_id: uuid.UUID, provider_name: str
+    session: AsyncSession,
+    settings: Settings,
+    org_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    provider_name: str,
 ) -> Any:
-    """Resolve the org's BYOK credential (if any) and build the provider adapter."""
+    """Resolve the workspace/org BYOK credential (if any) and build the adapter."""
     credential = None
     try:
         credential = await resolve_credential(
-            session, org_id=org_id, workspace_id=uuid.UUID(int=0), provider=provider_name
+            session, org_id=org_id, workspace_id=workspace_id, provider=provider_name
         )
     except Exception:  # noqa: BLE001 - credential resolution is best-effort for agent LLM
         credential = None
@@ -394,17 +405,69 @@ def _build_llm_messages(state: AgentState) -> list[dict[str, Any]]:
     return messages
 
 
-def _track_usage(state: AgentState, result: CompletionResult, settings: Settings) -> None:
+def _cost_for_usage(
+    settings: Settings, input_tokens: int, output_tokens: int
+) -> float:
+    """Cost for one call from configured flat per-million pricing."""
+    return (
+        (input_tokens / 1_000_000) * settings.agent_input_cost_per_million_usd
+        + (output_tokens / 1_000_000) * settings.agent_output_cost_per_million_usd
+    )
+
+
+def _track_usage(state: AgentState, result: CompletionResult, settings: Settings) -> tuple[int, float]:
+    """Accumulate run usage and return the (tokens, cost) delta for this call."""
     if result.usage is None:
-        return
+        return 0, 0.0
     input_tokens = result.usage.input_tokens or 0
     output_tokens = result.usage.output_tokens or 0
-    state.tokens_used += input_tokens + output_tokens
-    if settings.agent_input_cost_per_million_usd or settings.agent_output_cost_per_million_usd:
-        state.cost_usd += (
-            (input_tokens / 1_000_000) * settings.agent_input_cost_per_million_usd
-            + (output_tokens / 1_000_000) * settings.agent_output_cost_per_million_usd
-        )
+    tokens = input_tokens + output_tokens
+    cost = _cost_for_usage(settings, input_tokens, output_tokens)
+    state.tokens_used += tokens
+    state.cost_usd += cost
+    return tokens, cost
+
+
+async def _sync_next_step_number(session: AsyncSession, run_id: uuid.UUID, state: AgentState) -> None:
+    """Ensure new step numbers do not collide with rows already in the DB."""
+    from sqlalchemy import func
+
+    from app.services.agents.models import AgentStep as AgentStepModel
+
+    current_max = await session.scalar(
+        select(func.max(AgentStepModel.step_number)).where(AgentStepModel.run_id == run_id)
+    )
+    if current_max is not None and state.next_step_number <= current_max:
+        state.next_step_number = int(current_max) + 1
+
+
+async def _create_step(
+    session: AsyncSession,
+    state: AgentState,
+    run: AgentRun,
+    *,
+    kind: str,
+    name: str,
+    status: str = "pending",
+    input: dict[str, Any] | None = None,
+    started_at: datetime | None = None,
+) -> AgentStep:
+    from app.services.agents.models import AgentStep as AgentStepModel
+
+    step = AgentStepModel(
+        org_id=run.org_id,
+        run_id=run.id,
+        step_number=state.next_step_number,
+        kind=kind,
+        name=(name or kind)[:120],
+        status=status,
+        input=input,
+        started_at=started_at,
+    )
+    state.next_step_number += 1
+    session.add(step)
+    await session.flush()
+    return step
 
 
 # ===================== Tool Execution =====================
@@ -418,16 +481,29 @@ async def _execute_tool_call(
     user: User | None,
     user_roles: list[str],
     settings: Settings,
+    *,
+    approved_approval_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
     """Execute one tool call, returning the framed tool-result content for the model.
 
-    Raises ``ToolApprovalRequired`` when the tool needs human sign-off.
+    Raises ``ToolApprovalRequired`` when the tool needs human sign-off and no
+    approval has been granted yet.
     """
     tool = tool_registry.get(tool_call.name)
     if tool is None:
         content = f"Tool '{tool_call.name}' is not available."
         step.status = "failed"
         step.error = content
+        step.completed_at = utcnow()
+        return wrap_untrusted(f"tool:{tool_call.name}", {"error": content})
+
+    if not tool_registry._check_permissions(  # noqa: SLF001 - shared permission gate
+        tool, user_roles, run.workspace_id, getattr(tool, "allowed_workspaces", None)
+    ):
+        content = f"You do not have permission to use tool '{tool_call.name}' here."
+        step.status = "failed"
+        step.error = content
+        step.completed_at = utcnow()
         return wrap_untrusted(f"tool:{tool_call.name}", {"error": content})
 
     try:
@@ -437,13 +513,12 @@ async def _execute_tool_call(
     except Exception as exc:  # noqa: BLE001
         step.status = "failed"
         step.error = str(exc)[:1000]
+        step.completed_at = utcnow()
         return wrap_untrusted(f"tool:{tool_call.name}", {"error": f"Invalid arguments: {exc}"})
 
-    if tool.requires_approval:
+    if approved_approval_id is None and (tool.requires_approval or state.requires_approval):
         # Create a real approval record and pause the run.
-        from app.services.agents.models import AgentApproval as AgentApprovalModel
-
-        approval = AgentApprovalModel(
+        approval = AgentApproval(
             org_id=run.org_id,
             run_id=run.id,
             step_id=step.id,
@@ -457,6 +532,8 @@ async def _execute_tool_call(
         state.pending_approval_id = approval.id
         state.pending_tool_name = tool_call.name
         state.pending_tool_args = validated_args
+        state.pending_tool_call_id = tool_call.id
+        state.pending_step_id = step.id
         state.current_step = {
             "kind": "tool",
             "name": tool_call.name,
@@ -464,8 +541,11 @@ async def _execute_tool_call(
             "approval_id": str(approval.id),
             "status": "waiting_approval",
         }
+        step.input = validated_args
+        step.output = {"approval_id": str(approval.id), "status": "waiting_approval"}
         raise ToolApprovalRequired(tool_call.name, validated_args, approval.id)
 
+    step.input = validated_args
     step.status = "running"
     step.started_at = utcnow()
     try:
@@ -479,6 +559,7 @@ async def _execute_tool_call(
             user_roles,
             run.workspace_id,
             settings=settings,
+            approved_approval_id=approved_approval_id,
         )
         framed = summarize_result_for_model(result)
         step.status = "completed"
@@ -609,8 +690,8 @@ async def create_agent_run(
 async def run_agent_step(
     session: AsyncSession,
     run: AgentRun,
-    user: User,
-    user_roles: list[str],
+    user: User | None,
+    user_roles: list[str] | None,
     settings: Settings | None = None,
 ) -> AgentRun:
     """Execute the agent tool-calling loop for one or more super-steps.
@@ -624,16 +705,18 @@ async def run_agent_step(
         from app.config import Settings
 
         settings = Settings()
+    if user_roles is None:
+        user_roles = []
 
-    from app.services.agents.models import AgentStep as AgentStepModel
 
     org_id = run.org_id
     workspace_id = run.workspace_id
 
     config = _checkpoint_config(run)
-    checkpointer = DbCheckpointSaver(get_session_factory(), org_id)
+    checkpointer = DbCheckpointSaver(get_session_factory(), org_id, session=session)
 
     state = await _load_state(checkpointer, config, run)
+    await _sync_next_step_number(session, run.id, state)
     if state.status == "pending":
         state.status = "running"
         state.started_at = utcnow()
@@ -644,16 +727,20 @@ async def run_agent_step(
 
     try:
         while True:
-            # --- Cooperative cancel check -----------------------------------
+            # --- Cooperative cancel check (including out-of-process cancel) ---
+            db_status = await session.scalar(select(AgentRun.status).where(AgentRun.id == run.id))
+            if db_status == "cancelled":
+                state.cancelled = True
             _check_cancel(state, run)
 
             # --- Budget checks ----------------------------------------------
             _check_budget(state, settings)
             if settings.agent_max_wall_seconds > 0:
                 if _wall_elapsed_seconds(wall_start) >= settings.agent_max_wall_seconds:
-                    state.status = "completed"
+                    state.status = "budget_exhausted"
                     state.result = {
                         "summary": "Wall-clock budget exceeded",
+                        "reason": "max_wall_seconds",
                         "wall_seconds": settings.agent_max_wall_seconds,
                         "steps": state.step_count,
                     }
@@ -667,10 +754,35 @@ async def run_agent_step(
             # --- Provider adapter -------------------------------------------
             provider_name = state.provider or settings.default_provider
             model_name = state.model or get_spec(provider_name).default_model or settings.default_model
-            adapter = await _build_agent_adapter(session, settings, org_id, provider_name)
+            adapter = await _build_agent_adapter(
+                session, settings, org_id, workspace_id, provider_name
+            )
+            if not getattr(adapter, "supports_tools", True):
+                state.status = "failed"
+                state.error = (
+                    f"{provider_name} does not support tool calling; choose an "
+                    "OpenAI-compatible, Anthropic, Gemini, or Ollama provider."
+                )
+                break
 
             # --- LLM turn ---------------------------------------------------
             messages = _build_llm_messages(state)
+            llm_started = utcnow()
+            llm_step = await _create_step(
+                session,
+                state,
+                run,
+                kind="llm",
+                name=model_name,
+                status="running",
+                input={
+                    "provider": provider_name,
+                    "model": model_name,
+                    "message_count": len(messages),
+                    "tool_count": len(tool_schemas),
+                },
+                started_at=llm_started,
+            )
             try:
                 result: CompletionResult = await adapter.complete_with_tools(
                     messages,
@@ -680,11 +792,29 @@ async def run_agent_step(
                     temperature=settings.chat_temperature,
                 )
             except Exception as exc:  # noqa: BLE001
+                llm_step.status = "failed"
+                llm_step.error = str(exc)[:1000]
+                llm_step.completed_at = utcnow()
+                llm_step.latency_ms = int((llm_step.completed_at - llm_started).total_seconds() * 1000)
                 state.status = "failed"
                 state.error = f"Provider error: {exc}"
                 break
 
-            _track_usage(state, result, settings)
+            tokens, cost = _track_usage(state, result, settings)
+            llm_step.status = "completed"
+            llm_step.tokens_used = tokens
+            llm_step.cost_usd = cost
+            llm_step.completed_at = utcnow()
+            llm_step.latency_ms = int((llm_step.completed_at - llm_started).total_seconds() * 1000)
+            llm_step.output = {
+                "content": (result.content or "")[:4000],
+                "finish_reason": result.finish_reason,
+                "tool_calls": [
+                    {"id": c.id, "name": c.name, "arguments": c.arguments}
+                    for c in (result.tool_calls or [])
+                ],
+            }
+            state.step_count += 1
 
             assistant_msg: dict[str, Any] = {
                 "role": "assistant",
@@ -724,20 +854,16 @@ async def run_agent_step(
             }
 
             tool_executed = False
-            for tool_call in result.tool_calls:
-                step_number = state.step_count + 1
-                step = AgentStepModel(
-                    org_id=org_id,
-                    run_id=run.id,
-                    step_number=step_number,
+            for index, tool_call in enumerate(result.tool_calls):
+                step = await _create_step(
+                    session,
+                    state,
+                    run,
                     kind="tool",
                     name=tool_call.name,
                     status="pending",
                     input=tool_call.arguments,
                 )
-                session.add(step)
-                await session.flush()
-
                 try:
                     framed = await _execute_tool_call(
                         session, run, step, state, tool_call, user, user_roles, settings
@@ -752,8 +878,10 @@ async def run_agent_step(
                     )
                     tool_executed = True
                 except ToolApprovalRequired:
-                    # _execute_tool_call already set waiting_approval state and
-                    # created the approval record. Save checkpoint and return.
+                    state.pending_remaining_tool_calls = [
+                        {"id": c.id, "name": c.name, "arguments": c.arguments}
+                        for c in result.tool_calls[index + 1 :]
+                    ]
                     await _save_checkpoint(checkpointer, config, state)
                     _update_run_from_state(run, state)
                     return run
@@ -773,7 +901,6 @@ async def run_agent_step(
                     step.completed_at = utcnow()
 
             state.current_step = None
-            state.step_count += 1
 
             # Checkpoint after this super-step.
             await _save_checkpoint(checkpointer, config, state)
@@ -803,10 +930,19 @@ async def run_agent_step(
         await _save_checkpoint(checkpointer, config, state)
     _update_run_from_state(run, state)
 
-    if state.status in ("completed", "failed", "cancelled", "rejected"):
+    if state.status in ("completed", "budget_exhausted", "failed", "cancelled", "rejected"):
         run.completed_at = state.completed_at or utcnow()
 
     return run
+
+
+def _clear_pending_approval(state: AgentState) -> None:
+    state.pending_approval_id = None
+    state.pending_tool_name = None
+    state.pending_tool_args = None
+    state.pending_tool_call_id = None
+    state.pending_step_id = None
+    state.pending_remaining_tool_calls = []
 
 
 async def resume_agent_run(
@@ -816,25 +952,37 @@ async def resume_agent_run(
     approval_reason: str | None,
     actor_id: uuid.UUID,
     settings: Settings | None = None,
+    *,
+    user: User | None = None,
+    user_roles: list[str] | None = None,
+    approval_id: uuid.UUID | None = None,
 ) -> AgentRun:
     """Resume an agent run after an approval decision.
 
-    ``allow`` executes the pending tool and continues the loop.
-    ``deny`` marks the run ``rejected`` without executing the tool.
+    ``allow`` executes the pending tool (with the deciding actor's identity and
+    roles) plus any remaining tool calls from the paused turn, then continues
+    the loop. ``deny`` marks the run ``rejected`` without executing the tool.
     """
     if settings is None:
         from app.config import Settings
 
         settings = Settings()
+    if user_roles is None:
+        user_roles = []
 
     from app.services.agents.models import AgentStep as AgentStepModel
 
     # --- Resolve the pending approval --------------------------------------
     stmt = select(AgentApproval).where(
         AgentApproval.run_id == run.id,
+        AgentApproval.org_id == run.org_id,
         AgentApproval.action == "pending",
-    ).order_by(AgentApproval.created_at.desc())
-    approval = (await session.execute(stmt)).scalar_one_or_none()
+    )
+    if approval_id is not None:
+        stmt = stmt.where(AgentApproval.id == approval_id)
+    approval = (
+        await session.execute(stmt.order_by(AgentApproval.created_at.desc()))
+    ).scalars().first()
     if approval is None:
         raise ValueError("No pending approval found")
 
@@ -843,103 +991,162 @@ async def resume_agent_run(
     approval.actor_id = actor_id
     approval.decided_at = utcnow()
 
+    decided_at = utcnow()
     run.approval_action = approval_action
     run.approval_actor_id = actor_id
     run.approval_reason = approval_reason
-    run.approval_at = utcnow()
-
-    if approval_action == "deny":
-        run.status = "rejected"
-        run.completed_at = utcnow()
-        run.error = approval_reason or "Approval denied"
-        await session.commit()
-        return run
-
-    # --- allow: resume the tool-calling loop --------------------------------
-    run.status = "running"
+    run.approval_at = decided_at
 
     config = _checkpoint_config(run)
-    checkpointer = DbCheckpointSaver(get_session_factory(), run.org_id)
+    checkpointer = DbCheckpointSaver(get_session_factory(), run.org_id, session=session)
     state = await _load_state(checkpointer, config, run)
+    await _sync_next_step_number(session, run.id, state)
+
+    # Record the human decision as an auditable approval step.
+    approval_step = await _create_step(
+        session,
+        state,
+        run,
+        kind="approval",
+        name=approval.tool_name or "approval",
+        status="completed" if approval_action == "allow" else "skipped",
+        input={
+            "approval_id": str(approval.id),
+            "tool": approval.tool_name,
+            "arguments": approval.tool_args,
+        },
+        started_at=approval.created_at,
+    )
+    approval_step.output = {
+        "action": approval_action,
+        "reason": approval_reason,
+        "actor_id": str(actor_id),
+    }
+    approval_step.completed_at = decided_at
+
+    if approval_action == "deny":
+        if approval.step_id is not None:
+            pending_step = await session.get(AgentStepModel, approval.step_id)
+            if pending_step is not None:
+                pending_step.status = "skipped"
+                pending_step.error = approval_reason or "Approval denied"
+                pending_step.completed_at = utcnow()
+        state.status = "rejected"
+        state.error = approval_reason or "Approval denied"
+        state.result = {
+            "summary": "Approval denied",
+            "reason": approval_reason,
+            "tool": approval.tool_name,
+        }
+        state.completed_at = utcnow()
+        _clear_pending_approval(state)
+        state.current_step = None
+        await _save_checkpoint(checkpointer, config, state)
+        _update_run_from_state(run, state)
+        run.completed_at = state.completed_at
+        return run
+
+    # --- allow: execute the approved tool and continue ----------------------
+    run.status = "running"
     state.status = "running"
-    state.pending_approval_id = None
-    state.pending_tool_name = None
-    state.pending_tool_args = None
+    pending_tool_name = approval.tool_name or state.pending_tool_name
+    pending_tool_args = approval.tool_args or state.pending_tool_args or {}
+    pending_tool_call_id = state.pending_tool_call_id or str(approval.id)
+    pending_step_id = approval.step_id or state.pending_step_id
+    remaining = list(state.pending_remaining_tool_calls or [])
+    _clear_pending_approval(state)
 
-    # Re-execute the pending tool now that it is approved.
-    if state.pending_tool_name is not None and state.pending_tool_args is not None:
-
-        # Find or create the step for this tool call.
-        step_stmt = select(AgentStep).where(
-            AgentStep.run_id == run.id,
-            AgentStep.name == state.pending_tool_name,
-        ).order_by(AgentStep.created_at.desc())
-        step = (await session.execute(step_stmt)).scalar_one_or_none()
-        if step is None:
-            step = AgentStepModel(
-                org_id=run.org_id,
-                run_id=run.id,
-                step_number=state.step_count + 1,
-                kind="tool",
-                name=state.pending_tool_name,
-                status="running",
-                input=state.pending_tool_args,
+    step: AgentStep | None = None
+    if pending_step_id is not None:
+        step = await session.get(AgentStepModel, pending_step_id)
+    if step is None and pending_tool_name:
+        step = (
+            await session.execute(
+                select(AgentStep)
+                .where(
+                    AgentStep.run_id == run.id,
+                    AgentStep.kind == "tool",
+                    AgentStep.name == pending_tool_name,
+                )
+                .order_by(AgentStep.step_number.desc())
+                .limit(1)
             )
-            session.add(step)
-            await session.flush()
+        ).scalars().first()
+    if step is None:
+        step = await _create_step(
+            session,
+            state,
+            run,
+            kind="tool",
+            name=pending_tool_name or "unknown",
+            status="pending",
+            input=pending_tool_args,
+        )
 
-        from app.services.agents.tools import tool_registry
+    if pending_tool_name:
+        tool_call = ToolCall(
+            id=pending_tool_call_id,
+            name=pending_tool_name,
+            arguments=pending_tool_args,
+        )
+        framed = await _execute_tool_call(
+            session,
+            run,
+            step,
+            state,
+            tool_call,
+            user,
+            user_roles,
+            settings,
+            approved_approval_id=approval.id,
+        )
+        state.messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": pending_tool_call_id,
+                "name": pending_tool_name,
+                "content": framed,
+            }
+        )
 
+    for index, raw in enumerate(remaining):
+        call_name = str(raw.get("name") or "")
+        call_args = raw.get("arguments") if isinstance(raw.get("arguments"), dict) else {}
+        call_id = str(raw.get("id") or f"call_remaining_{index}")
+        remaining_step = await _create_step(
+            session,
+            state,
+            run,
+            kind="tool",
+            name=call_name or "tool",
+            status="pending",
+            input=call_args,
+        )
+        tool_call = ToolCall(id=call_id, name=call_name, arguments=call_args)
         try:
-            tool = tool_registry.get(state.pending_tool_name)
-            if tool is None:
-                raise ToolError(f"Tool '{state.pending_tool_name}' is not available.")
-            validated_args = tool.validate_args(state.pending_tool_args or {})
-            result = await tool_registry.execute_tool(
-                session,
-                run,
-                step,
-                state.pending_tool_name,
-                validated_args,
-                None,
-                [],
-                run.workspace_id,
-                settings=settings,
+            framed = await _execute_tool_call(
+                session, run, remaining_step, state, tool_call, user, user_roles, settings
             )
-            framed = summarize_result_for_model(result)
             state.messages.append(
                 {
                     "role": "tool",
-                    "tool_call_id": str(approval.id),
-                    "name": state.pending_tool_name,
-                    "content": wrap_untrusted(f"tool:{state.pending_tool_name}", framed),
+                    "tool_call_id": call_id,
+                    "name": call_name,
+                    "content": framed,
                 }
             )
-            step.status = "completed"
-            step.completed_at = utcnow()
-            step.output = result
-            state.pending_tool_name = None
-            state.pending_tool_args = None
-        except Exception as exc:  # noqa: BLE001
-            step.status = "failed"
-            step.error = str(exc)[:1000]
-            step.completed_at = utcnow()
-            state.messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": str(approval.id),
-                    "name": state.pending_tool_name,
-                    "content": wrap_untrusted(
-                        f"tool:{state.pending_tool_name}", {"error": str(exc)}
-                    ),
-                }
-            )
+        except ToolApprovalRequired:
+            state.pending_remaining_tool_calls = remaining[index + 1 :]
+            await _save_checkpoint(checkpointer, config, state)
+            _update_run_from_state(run, state)
+            return run
 
-    await _save_checkpoint(checkpointer, _checkpoint_config(run), state)
+    state.current_step = None
+    await _save_checkpoint(checkpointer, config, state)
     _update_run_from_state(run, state)
 
     # Continue the loop.
-    return await run_agent_step(session, run, None, [], settings)
+    return await run_agent_step(session, run, user, user_roles, settings)
 
 
 async def cancel_agent_run(
@@ -956,7 +1163,7 @@ async def cancel_agent_run(
         run.approval_actor_id = actor_id
 
     config = _checkpoint_config(run)
-    checkpointer = DbCheckpointSaver(get_session_factory(), run.org_id)
+    checkpointer = DbCheckpointSaver(get_session_factory(), run.org_id, session=session)
     state = await _load_state(checkpointer, config, run)
     state.cancelled = True
     state.status = "cancelled"

@@ -22,6 +22,7 @@ from app.services.providers.base import (
 
 
 class OllamaProvider(ChatProvider):
+    supports_tools = True
     name = "ollama"
     provider_label = "Ollama"
 

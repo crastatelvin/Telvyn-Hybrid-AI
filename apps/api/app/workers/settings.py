@@ -13,7 +13,8 @@ from sqlalchemy import delete, select
 
 from app.config import Settings
 from app.db import create_engine, create_sessionmaker, set_session_factory, tenant_scope, utcnow
-from app.models import AuditLog, DocumentVersion, User, UserSession
+from app.models import AuditLog, DocumentVersion, Membership, User, UserSession
+from app.services.agents.dispatch import enqueue_agent_run
 from app.services.agents.models import AgentRun, AgentSchedule
 from app.services.agents.state_machine import create_agent_run, run_agent_step
 from app.services.rag.embeddings import get_embedder
@@ -95,20 +96,49 @@ async def run_agent(ctx: dict[str, Any], run_id: str) -> dict[str, Any]:
     sessionmaker = ctx["sessionmaker"]
     rid = uuid.UUID(run_id)
 
-    async with sessionmaker() as session:
-        run = await session.get(AgentRun, rid)
-        if run is None:
-            return {"status": "missing", "run_id": run_id}
+    # Resolve the tenant under the bootstrap scope first: every tenant table,
+    # including agent_runs, is under RLS, so loading the row directly before
+    # binding tenant_scope sees nothing.
+    async with tenant_scope(system=True):
+        async with sessionmaker() as session:
+            row = (
+                await session.execute(
+                    select(AgentRun.org_id, AgentRun.user_id).where(AgentRun.id == rid)
+                )
+            ).first()
+    if row is None:
+        return {"status": "missing", "run_id": run_id}
+    org_id = row[0]
 
-        async with tenant_scope(org_id=run.org_id):
+    async with tenant_scope(org_id=org_id):
+        async with sessionmaker() as session:
+            run = await session.get(AgentRun, rid)
+            if run is None:
+                return {"status": "missing", "run_id": run_id}
+            if run.status not in ("pending", "running"):
+                return {"status": run.status, "run_id": run_id}
+
             user = None
+            user_roles: list[str] = []
             if run.user_id is not None:
                 user = await session.get(User, run.user_id)
-            user_roles: list[str] = []
+                user_roles = list(
+                    (
+                        await session.execute(
+                            select(Membership.role).where(
+                                Membership.org_id == org_id,
+                                Membership.user_id == run.user_id,
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
             run = await run_agent_step(session, run, user, user_roles, settings)
             await session.commit()
+            status = run.status
 
-    return {"status": run.status, "run_id": run_id}
+    return {"status": status, "run_id": run_id}
 
 
 async def schedule_tick(ctx: dict[str, Any]) -> dict[str, Any]:
@@ -118,7 +148,9 @@ async def schedule_tick(ctx: dict[str, Any]) -> dict[str, Any]:
     schedule's ``last_run_at`` is advanced and ``next_run_at`` is moved forward
     by ``interval_seconds`` (one-shot schedules are disabled).
     """
+    settings = ctx["settings"]
     sessionmaker = ctx["sessionmaker"]
+    enqueued = 0
 
     # Fetch due schedules under the bootstrap/system scope.
     async with sessionmaker() as session:
@@ -131,6 +163,8 @@ async def schedule_tick(ctx: dict[str, Any]) -> dict[str, Any]:
 
     results: list[str] = []
     for sched in due:
+        run = None
+        run_id: uuid.UUID | None = None
         async with sessionmaker() as session:
             async with tenant_scope(org_id=sched.org_id):
                 schedule = await session.get(AgentSchedule, sched.id)
@@ -164,11 +198,20 @@ async def schedule_tick(ctx: dict[str, Any]) -> dict[str, Any]:
                     schedule.enabled = False
 
                 await session.commit()
+                run_id = run.id
+                run = None
+        if run_id is None:
+            continue
+        results.append(str(run_id))
 
-        results.append(str(run.id))
+        try:
+            await enqueue_agent_run(settings, run_id, pool=ctx.get("redis"))
+            enqueued += 1
+        except Exception:  # noqa: BLE001 - a stranded job is recovered by the recovery scan
+            logger.warning("could not enqueue scheduled run %s", run_id, exc_info=True)
 
-    logger.info("schedule_tick enqueued %s agent runs", len(results))
-    return {"schedules_due": len(due), "runs": results}
+    logger.info("schedule_tick enqueued %s/%s agent runs", enqueued, len(results))
+    return {"schedules_due": len(due), "runs": results, "enqueued": enqueued}
 
 
 async def startup(ctx: dict[str, Any]) -> None:

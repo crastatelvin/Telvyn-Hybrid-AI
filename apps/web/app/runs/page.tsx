@@ -21,6 +21,7 @@ function statusBadge(status: string) {
     waiting_approval: "bg-amber-500/10 text-amber-300 border-amber-500/30",
     approved: "bg-blue-500/10 text-blue-300 border-blue-500/30",
     completed: "bg-emerald-500/10 text-emerald-300 border-emerald-500/30",
+    budget_exhausted: "bg-amber-500/10 text-amber-300 border-amber-500/30",
     failed: "bg-red-500/10 text-red-300 border-red-500/30",
     cancelled: "bg-zinc-500/10 text-zinc-300 border-zinc-500/30",
     rejected: "bg-red-500/10 text-red-300 border-red-500/30",
@@ -130,9 +131,13 @@ export default function RunsPage() {
     }
   }
 
-  async function resumeRun(runId: string, action: "allow" | "deny", reason?: string) {
+  async function resumeRun(runId: string, action: "allow" | "deny", reason?: string, approvalId?: string) {
     try {
-      await api.agentRunResume(runId, workspaceId, { approval_id: "", action, reason });
+      await api.agentRunResume(runId, workspaceId, {
+        ...(approvalId ? { approval_id: approvalId } : {}),
+        action,
+        reason,
+      });
       setNotice(`Run ${action === "allow" ? "allowed" : "denied"}.`);
       await load();
       if (viewDetail) await loadDetail(runId);
@@ -375,7 +380,7 @@ function RunDetail({
   run: AgentRunDetail;
   workspaceId: string;
   onExecute: () => void;
-  onResume: (action: "allow" | "deny", reason?: string) => void;
+  onResume: (action: "allow" | "deny", reason?: string, approvalId?: string) => void;
   onCancel: (reason?: string) => void;
   onReplay: (reason?: string) => void;
   canWrite: boolean;
@@ -446,13 +451,13 @@ function RunDetail({
           </p>
           <div className="flex gap-2">
             <button
-              onClick={() => onResume("allow")}
+              onClick={() => onResume("allow", undefined, pendingApproval.id)}
               className="btn px-3 py-2 text-sm border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
             >
               Allow
             </button>
             <button
-              onClick={() => onResume("deny")}
+              onClick={() => onResume("deny", undefined, pendingApproval.id)}
               className="btn px-3 py-2 text-sm border border-red-500/30 bg-red-500/10 text-red-300 hover:bg-red-500/20"
             >
               Deny
@@ -571,13 +576,13 @@ function RunDetail({
         {isWaiting && canWrite && (
           <>
             <button
-              onClick={() => onResume("allow")}
+              onClick={() => onResume("allow", undefined, pendingApproval?.id)}
               className="btn border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
             >
               Allow Approval
             </button>
             <button
-              onClick={() => onResume("deny")}
+              onClick={() => onResume("deny", undefined, pendingApproval?.id)}
               className="btn border border-red-500/30 bg-red-500/10 text-red-300 hover:bg-red-500/20"
             >
               Deny Approval

@@ -121,6 +121,7 @@ def _extract_usage(chunk: dict[str, Any]) -> Usage | None:
 
 
 class OpenAICompatibleProvider(ChatProvider):
+    supports_tools = True
     def __init__(
         self,
         api_key: str | None,

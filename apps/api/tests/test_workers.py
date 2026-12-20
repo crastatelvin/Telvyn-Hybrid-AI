@@ -17,7 +17,7 @@ os.environ.setdefault("TELVYN_ENV", "test")
 
 from app.config import Settings  # noqa: E402
 from app.db import Base, create_engine, create_sessionmaker, set_session_factory  # noqa: E402
-from app.models import Membership, Org, User, UserSession, Workspace  # noqa: E402
+from app.models import Membership, Org, User, Workspace  # noqa: E402
 from app.services.agents.models import AgentRun, AgentSchedule  # noqa: E402
 from app.workers.settings import run_agent, schedule_tick  # noqa: E402
 
@@ -183,10 +183,22 @@ class TestScheduleTick:
             await session.commit()
             schedule_id = str(schedule.id)
 
+        class _FakeRedis:
+            def __init__(self):
+                self.enqueued: list[tuple] = []
+
+            async def enqueue_job(self, name, *args):
+                self.enqueued.append((name, args))
+                return object()
+
         ctx = _FakeCtx(settings, sessionmaker)
+        fake_redis = _FakeRedis()
+        ctx["redis"] = fake_redis
         result = await schedule_tick(ctx)
         assert result["schedules_due"] == 1
         assert len(result["runs"]) == 1
+        assert result["enqueued"] == 1
+        assert fake_redis.enqueued == [("run_agent", (result["runs"][0],))]
 
         async with sessionmaker() as session:
             schedule = await session.get(AgentSchedule, uuid.UUID(schedule_id))

@@ -117,6 +117,10 @@ class Settings(BaseSettings):
     )
     agent_tool_timeout_seconds: float = Field(30.0, gt=0, alias="TELVYN_AGENT_TOOL_TIMEOUT_SECONDS")
     agent_web_fetch_max_bytes: int = Field(1_000_000, gt=0, alias="TELVYN_AGENT_WEB_FETCH_MAX_BYTES")
+    # When true, run/schedule execution is dispatched to the Arq worker and
+    # /execute returns immediately; the caller polls GET /agents/runs/{id}.
+    agent_async_execution: bool = Field(False, alias="TELVYN_AGENT_ASYNC_EXECUTION")
+    agent_rate_limit_per_5m: int = Field(30, alias="TELVYN_AGENT_RATE_LIMIT_PER_5M")
 
     # Web search (SearXNG JSON API)
     searxng_url: str = Field("", alias="SEARXNG_URL")

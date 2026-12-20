@@ -39,6 +39,7 @@ def normalize_azure_base_url(base_url: str) -> str:
 
 
 class AzureOpenAIProvider(ChatProvider):
+    supports_tools = True
     name = "azure"
     provider_label = "Azure OpenAI"
 

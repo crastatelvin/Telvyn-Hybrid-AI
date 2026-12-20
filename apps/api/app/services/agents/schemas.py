@@ -176,7 +176,7 @@ class AgentToolInvocationOut(BaseModel):
 
 class AgentResumeRequest(BaseModel):
     """Resume a waiting_approval run after an approval decision."""
-    approval_id: uuid.UUID
+    approval_id: uuid.UUID | None = None
     action: Literal["allow", "deny"]
     reason: str | None = Field(default=None, max_length=2000)
 

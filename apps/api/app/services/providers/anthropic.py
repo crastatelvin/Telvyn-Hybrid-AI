@@ -24,6 +24,7 @@ _ANTHROPIC_VERSION = "2023-06-01"
 
 
 class AnthropicProvider(ChatProvider):
+    supports_tools = True
     name = "anthropic"
     provider_label = "Anthropic"
 

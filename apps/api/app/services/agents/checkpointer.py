@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 from langgraph.checkpoint.base import (
@@ -35,10 +36,27 @@ class DbCheckpointSaver(BaseCheckpointSaver):
         self,
         sessionmaker: async_sessionmaker[AsyncSession],
         org_id: uuid.UUID,
+        *,
+        session: AsyncSession | None = None,
     ) -> None:
         super().__init__()
         self.sessionmaker = sessionmaker
         self.org_id = org_id
+        # When provided, checkpoint reads/writes join the caller's transaction
+        # (flushed, not committed) so the run row, steps and checkpoint share one
+        # atomic commit and SQLite does not see two concurrent writers.
+        self.session = session
+
+    @asynccontextmanager
+    async def _session_scope(
+        self, org_id: uuid.UUID
+    ) -> AsyncIterator[tuple[AsyncSession, bool]]:
+        async with tenant_scope(org_id=org_id):
+            if self.session is not None:
+                yield self.session, False
+                return
+            async with self.sessionmaker() as session:
+                yield session, True
 
     def _config_org(self, config: dict[str, Any] | None) -> uuid.UUID:
         configurable = (config or {}).get("configurable") or {}
@@ -114,23 +132,22 @@ class DbCheckpointSaver(BaseCheckpointSaver):
         checkpoint_ns = configurable.get("checkpoint_ns", "")
         checkpoint_id = get_checkpoint_id(config)
         org_id = self._config_org(config)
-        async with tenant_scope(org_id=org_id):
-            async with self.sessionmaker() as session:
-                stmt = select(AgentCheckpoint).where(
-                    AgentCheckpoint.thread_id == thread_id,
-                    AgentCheckpoint.checkpoint_ns == checkpoint_ns,
-                )
-                if checkpoint_id:
-                    stmt = stmt.where(AgentCheckpoint.checkpoint_id == checkpoint_id)
-                else:
-                    stmt = stmt.order_by(
-                        AgentCheckpoint.created_at.desc(),
-                        AgentCheckpoint.checkpoint_id.desc(),
-                    ).limit(1)
-                row = (await session.execute(stmt)).scalars().first()
-                if row is None:
-                    return None
-                return await self._load_tuple(session, row, config)
+        async with self._session_scope(org_id) as (session, _owns):
+            stmt = select(AgentCheckpoint).where(
+                AgentCheckpoint.thread_id == thread_id,
+                AgentCheckpoint.checkpoint_ns == checkpoint_ns,
+            )
+            if checkpoint_id:
+                stmt = stmt.where(AgentCheckpoint.checkpoint_id == checkpoint_id)
+            else:
+                stmt = stmt.order_by(
+                    AgentCheckpoint.created_at.desc(),
+                    AgentCheckpoint.checkpoint_id.desc(),
+                ).limit(1)
+            row = (await session.execute(stmt)).scalars().first()
+            if row is None:
+                return None
+            return await self._load_tuple(session, row, config)
 
     async def aput(
         self,
@@ -149,38 +166,40 @@ class DbCheckpointSaver(BaseCheckpointSaver):
         metadata_type, metadata_blob = self.serde.dumps_typed(
             get_checkpoint_metadata(config, metadata)
         )
-        async with tenant_scope(org_id=org_id):
-            async with self.sessionmaker() as session:
-                existing = (
-                    await session.execute(
-                        select(AgentCheckpoint).where(
-                            AgentCheckpoint.thread_id == thread_id,
-                            AgentCheckpoint.checkpoint_ns == checkpoint_ns,
-                            AgentCheckpoint.checkpoint_id == checkpoint_id,
-                        )
+        async with self._session_scope(org_id) as (session, owns):
+            existing = (
+                await session.execute(
+                    select(AgentCheckpoint).where(
+                        AgentCheckpoint.thread_id == thread_id,
+                        AgentCheckpoint.checkpoint_ns == checkpoint_ns,
+                        AgentCheckpoint.checkpoint_id == checkpoint_id,
                     )
-                ).scalar_one_or_none()
-                if existing is None:
-                    session.add(
-                        AgentCheckpoint(
-                            org_id=org_id,
-                            thread_id=thread_id,
-                            checkpoint_ns=checkpoint_ns,
-                            checkpoint_id=checkpoint_id,
-                            parent_checkpoint_id=parent_checkpoint_id,
-                            checkpoint_type=checkpoint_type,
-                            checkpoint_blob=checkpoint_blob,
-                            metadata_type=metadata_type,
-                            metadata_blob=metadata_blob,
-                        )
+                )
+            ).scalar_one_or_none()
+            if existing is None:
+                session.add(
+                    AgentCheckpoint(
+                        org_id=org_id,
+                        thread_id=thread_id,
+                        checkpoint_ns=checkpoint_ns,
+                        checkpoint_id=checkpoint_id,
+                        parent_checkpoint_id=parent_checkpoint_id,
+                        checkpoint_type=checkpoint_type,
+                        checkpoint_blob=checkpoint_blob,
+                        metadata_type=metadata_type,
+                        metadata_blob=metadata_blob,
                     )
-                else:
-                    existing.parent_checkpoint_id = parent_checkpoint_id
-                    existing.checkpoint_type = checkpoint_type
-                    existing.checkpoint_blob = checkpoint_blob
-                    existing.metadata_type = metadata_type
-                    existing.metadata_blob = metadata_blob
+                )
+            else:
+                existing.parent_checkpoint_id = parent_checkpoint_id
+                existing.checkpoint_type = checkpoint_type
+                existing.checkpoint_blob = checkpoint_blob
+                existing.metadata_type = metadata_type
+                existing.metadata_blob = metadata_blob
+            if owns:
                 await session.commit()
+            else:
+                await session.flush()
         return self._public_config(thread_id, checkpoint_ns, checkpoint_id)
 
     async def aput_writes(
@@ -195,38 +214,40 @@ class DbCheckpointSaver(BaseCheckpointSaver):
         checkpoint_ns = configurable.get("checkpoint_ns", "")
         checkpoint_id = configurable["checkpoint_id"]
         org_id = self._config_org(config)
-        async with tenant_scope(org_id=org_id):
-            async with self.sessionmaker() as session:
-                for idx, (channel, value) in enumerate(writes):
-                    value_type, value_blob = self.serde.dumps_typed(value)
-                    existing = (
-                        await session.execute(
-                            select(AgentCheckpointWrite.id).where(
-                                AgentCheckpointWrite.thread_id == thread_id,
-                                AgentCheckpointWrite.checkpoint_ns == checkpoint_ns,
-                                AgentCheckpointWrite.checkpoint_id == checkpoint_id,
-                                AgentCheckpointWrite.task_id == task_id,
-                                AgentCheckpointWrite.idx == idx,
-                            )
-                        )
-                    ).scalar_one_or_none()
-                    if existing is not None:
-                        continue
-                    session.add(
-                        AgentCheckpointWrite(
-                            org_id=org_id,
-                            thread_id=thread_id,
-                            checkpoint_ns=checkpoint_ns,
-                            checkpoint_id=checkpoint_id,
-                            task_id=task_id,
-                            idx=idx,
-                            channel=channel,
-                            value_type=value_type,
-                            value_blob=value_blob,
-                            task_path=task_path,
+        async with self._session_scope(org_id) as (session, owns):
+            for idx, (channel, value) in enumerate(writes):
+                value_type, value_blob = self.serde.dumps_typed(value)
+                existing = (
+                    await session.execute(
+                        select(AgentCheckpointWrite.id).where(
+                            AgentCheckpointWrite.thread_id == thread_id,
+                            AgentCheckpointWrite.checkpoint_ns == checkpoint_ns,
+                            AgentCheckpointWrite.checkpoint_id == checkpoint_id,
+                            AgentCheckpointWrite.task_id == task_id,
+                            AgentCheckpointWrite.idx == idx,
                         )
                     )
+                ).scalar_one_or_none()
+                if existing is not None:
+                    continue
+                session.add(
+                    AgentCheckpointWrite(
+                        org_id=org_id,
+                        thread_id=thread_id,
+                        checkpoint_ns=checkpoint_ns,
+                        checkpoint_id=checkpoint_id,
+                        task_id=task_id,
+                        idx=idx,
+                        channel=channel,
+                        value_type=value_type,
+                        value_blob=value_blob,
+                        task_path=task_path,
+                    )
+                )
+            if owns:
                 await session.commit()
+            else:
+                await session.flush()
 
     async def alist(
         self,
@@ -242,46 +263,47 @@ class DbCheckpointSaver(BaseCheckpointSaver):
         checkpoint_filter = get_checkpoint_id(config) if config else None
         before_id = get_checkpoint_id(before) if before else None
         org_id = self._config_org(config)
-        async with tenant_scope(org_id=org_id):
-            async with self.sessionmaker() as session:
-                stmt = select(AgentCheckpoint)
-                if thread_filter:
-                    stmt = stmt.where(AgentCheckpoint.thread_id == thread_filter)
-                if ns_filter is not None:
-                    stmt = stmt.where(AgentCheckpoint.checkpoint_ns == ns_filter)
-                if checkpoint_filter:
-                    stmt = stmt.where(AgentCheckpoint.checkpoint_id == checkpoint_filter)
-                stmt = stmt.order_by(
-                    AgentCheckpoint.thread_id,
-                    AgentCheckpoint.checkpoint_ns,
-                    AgentCheckpoint.created_at.desc(),
-                    AgentCheckpoint.checkpoint_id.desc(),
-                )
-                rows = list((await session.execute(stmt)).scalars().all())
-                remaining = limit
-                for row in rows:
-                    if before_id and row.checkpoint_id >= before_id:
-                        continue
-                    if remaining is not None and remaining <= 0:
-                        break
-                    item = await self._load_tuple(session, row, config or {})
-                    if filter and not all(
-                        item.metadata.get(key) == value for key, value in filter.items()
-                    ):
-                        continue
-                    if remaining is not None:
-                        remaining -= 1
-                    yield item
+        async with self._session_scope(org_id) as (session, _owns):
+            stmt = select(AgentCheckpoint)
+            if thread_filter:
+                stmt = stmt.where(AgentCheckpoint.thread_id == thread_filter)
+            if ns_filter is not None:
+                stmt = stmt.where(AgentCheckpoint.checkpoint_ns == ns_filter)
+            if checkpoint_filter:
+                stmt = stmt.where(AgentCheckpoint.checkpoint_id == checkpoint_filter)
+            stmt = stmt.order_by(
+                AgentCheckpoint.thread_id,
+                AgentCheckpoint.checkpoint_ns,
+                AgentCheckpoint.created_at.desc(),
+                AgentCheckpoint.checkpoint_id.desc(),
+            )
+            rows = list((await session.execute(stmt)).scalars().all())
+            remaining = limit
+            for row in rows:
+                if before_id and row.checkpoint_id >= before_id:
+                    continue
+                if remaining is not None and remaining <= 0:
+                    break
+                item = await self._load_tuple(session, row, config or {})
+                if filter and not all(
+                    item.metadata.get(key) == value for key, value in filter.items()
+                ):
+                    continue
+                if remaining is not None:
+                    remaining -= 1
+                yield item
 
     async def adelete_thread(self, thread_id: str) -> None:
-        async with tenant_scope(org_id=self.org_id):
-            async with self.sessionmaker() as session:
-                await session.execute(
-                    delete(AgentCheckpointWrite).where(
-                        AgentCheckpointWrite.thread_id == thread_id
-                    )
+        async with self._session_scope(self.org_id) as (session, owns):
+            await session.execute(
+                delete(AgentCheckpointWrite).where(
+                    AgentCheckpointWrite.thread_id == thread_id
                 )
-                await session.execute(
-                    delete(AgentCheckpoint).where(AgentCheckpoint.thread_id == thread_id)
-                )
+            )
+            await session.execute(
+                delete(AgentCheckpoint).where(AgentCheckpoint.thread_id == thread_id)
+            )
+            if owns:
                 await session.commit()
+            else:
+                await session.flush()

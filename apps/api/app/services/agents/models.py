@@ -34,7 +34,8 @@ class AgentRun(Base):
     __tablename__ = "agent_runs"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('pending','running','waiting_approval','approved','rejected','completed','failed','cancelled')",
+            "status IN ('pending','running','waiting_approval','approved','rejected',"
+            "'completed','budget_exhausted','failed','cancelled')",
             name="ck_agent_run_status",
         ),
         Index("ix_agent_runs_workspace_status", "workspace_id", "status"),

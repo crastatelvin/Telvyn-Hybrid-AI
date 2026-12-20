@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 
 from app.deps import ContextDep, SessionDep, SettingsDep, require_csrf
+from app.errors import RateLimitError
 from app.models import Membership
 from app.routers.workspaces import get_workspace
+from app.services.agents.dispatch import enqueue_agent_run
 from app.services.agents.models import (
     AgentApproval,
     AgentRun,
@@ -47,7 +50,34 @@ from app.services.agents.state_machine import (
 from app.services.agents.tools import tool_registry
 from app.services.audit import record_audit as audit_event
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/agents", tags=["agents"])
+
+
+def _require_writer(context: ContextDep) -> None:
+    context.require_role("owner", "admin", "member")
+
+
+async def _enforce_rate_limit(
+    request: Request,
+    context: ContextDep,
+    settings: Any,
+    action: str,
+) -> None:
+    limiter = getattr(request.app.state, "limiter", None)
+    if limiter is None:
+        return
+    allowed, retry_after = await limiter.allow(
+        f"agent:{context.user.id}",
+        limit=settings.agent_rate_limit_per_5m,
+        window_seconds=300,
+    )
+    if not allowed:
+        del retry_after, action
+        raise RateLimitError(
+            "You are starting agent work too quickly. Wait a moment and retry."
+        )
 
 
 # ===================== Helpers =====================
@@ -87,6 +117,7 @@ async def _user_roles(db: SessionDep, context: ContextDep) -> list[str]:
 )
 async def create_run(
     payload: AgentRunCreate,
+    request: Request,
     context: ContextDep,
     db: SessionDep,
     settings: SettingsDep,
@@ -94,7 +125,9 @@ async def create_run(
     _: None = Depends(require_csrf),
 ):
     """Create a new agent run."""
+    _require_writer(context)
     workspace_id = await _get_workspace_id(context, db, workspace_id)
+    await _enforce_rate_limit(request, context, settings, "create_run")
     run = await create_agent_run(
         session=db,
         org_id=context.org.id,
@@ -129,6 +162,7 @@ async def create_run(
             "goal": payload.goal[:200],
         },
     )
+    await db.commit()
     return run
 
 
@@ -240,14 +274,17 @@ async def get_run(
 @router.post("/runs/{run_id}/execute", response_model=AgentRunOut)
 async def execute_run_step(
     run_id: uuid.UUID,
+    request: Request,
     context: ContextDep,
     db: SessionDep,
     settings: SettingsDep,
     workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
     _: None = Depends(require_csrf),
 ):
-    """Execute one or more super-steps of the agent run."""
+    """Execute (or enqueue) one or more super-steps of the agent run."""
+    _require_writer(context)
     workspace_id = await _get_workspace_id(context, db, workspace_id)
+    await _enforce_rate_limit(request, context, settings, "execute_run")
     stmt = select(AgentRun).where(
         AgentRun.id == run_id,
         AgentRun.org_id == context.org.id,
@@ -263,6 +300,13 @@ async def execute_run_step(
             detail=f"Cannot execute run in status '{run.status}'",
         )
 
+    if settings.agent_async_execution:
+        try:
+            await enqueue_agent_run(settings, run.id)
+            return run
+        except Exception:  # noqa: BLE001 - fall back to inline execution
+            logger.warning("could not enqueue agent run %s; executing inline", run.id, exc_info=True)
+
     user_roles = await _user_roles(db, context)
     run = await run_agent_step(db, run, context.user, user_roles, settings)
     await db.commit()
@@ -273,6 +317,7 @@ async def execute_run_step(
 async def resume_run(
     run_id: uuid.UUID,
     payload: AgentResumeRequest,
+    request: Request,
     context: ContextDep,
     db: SessionDep,
     settings: SettingsDep,
@@ -285,7 +330,9 @@ async def resume_run(
     it. This endpoint and ``/approvals/{id}/decide`` operate on the same
     approval record and are consistent.
     """
+    _require_writer(context)
     workspace_id = await _get_workspace_id(context, db, workspace_id)
+    await _enforce_rate_limit(request, context, settings, "resume_run")
     stmt = select(AgentRun).where(
         AgentRun.id == run_id,
         AgentRun.org_id == context.org.id,
@@ -301,6 +348,7 @@ async def resume_run(
             detail=f"Run is not waiting for approval (status: {run.status})",
         )
 
+    user_roles = await _user_roles(db, context)
     run = await resume_agent_run(
         db,
         run,
@@ -308,6 +356,9 @@ async def resume_run(
         payload.reason,
         context.user.id,
         settings,
+        user=context.user,
+        user_roles=user_roles,
+        approval_id=payload.approval_id,
     )
     await db.commit()
 
@@ -320,6 +371,7 @@ async def resume_run(
         target_id=str(run.id),
         meta={"action": payload.action, "reason": payload.reason},
     )
+    await db.commit()
     return run
 
 
@@ -333,6 +385,7 @@ async def cancel_run(
     _: None = Depends(require_csrf),
 ):
     """Cancel an agent run cooperatively."""
+    _require_writer(context)
     workspace_id = await _get_workspace_id(context, db, workspace_id)
     stmt = select(AgentRun).where(
         AgentRun.id == run_id,
@@ -363,12 +416,14 @@ async def cancel_run(
         target_id=str(run.id),
         meta={"reason": run.error},
     )
+    await db.commit()
     return run
 
 
 @router.post("/runs/{run_id}/replay", response_model=AgentRunOut, status_code=status.HTTP_201_CREATED)
 async def replay_run(
     run_id: uuid.UUID,
+    request: Request,
     context: ContextDep,
     db: SessionDep,
     settings: SettingsDep,
@@ -377,7 +432,9 @@ async def replay_run(
     _: None = Depends(require_csrf),
 ):
     """Replay an existing run as a new run (replay_of_run_id linkage)."""
+    _require_writer(context)
     workspace_id = await _get_workspace_id(context, db, workspace_id)
+    await _enforce_rate_limit(request, context, settings, "replay_run")
     stmt = select(AgentRun).where(
         AgentRun.id == run_id,
         AgentRun.org_id == context.org.id,
@@ -399,6 +456,7 @@ async def replay_run(
         target_id=str(new_run.id),
         meta={"replay_of_run_id": str(run_id), "reason": (payload.reason if payload else None)},
     )
+    await db.commit()
     return new_run
 
 
@@ -438,6 +496,7 @@ async def list_approvals(
 async def decide_approval(
     approval_id: uuid.UUID,
     payload: AgentApprovalRequest,
+    request: Request,
     context: ContextDep,
     db: SessionDep,
     settings: SettingsDep,
@@ -449,6 +508,9 @@ async def decide_approval(
     On ``allow`` the associated run is resumed and execution continues, so this
     endpoint and ``/runs/{id}/resume`` are consistent.
     """
+    _require_writer(context)
+    await _get_workspace_id(context, db, workspace_id)
+    await _enforce_rate_limit(request, context, settings, "decide_approval")
     stmt = select(AgentApproval).where(
         AgentApproval.id == approval_id,
         AgentApproval.org_id == context.org.id,
@@ -461,48 +523,31 @@ async def decide_approval(
     run_stmt = select(AgentRun).where(
         AgentRun.id == approval.run_id,
         AgentRun.org_id == context.org.id,
+        AgentRun.workspace_id == workspace_id,
     )
     run = (await db.execute(run_stmt)).scalar_one_or_none()
     if not run:
         raise HTTPException(status_code=404, detail="Associated run not found")
-    await get_workspace(db, context.org.id, run.workspace_id)
-
-    # Update the approval record.
-    approval.action = payload.action
-    approval.reason = payload.reason
-    approval.actor_id = context.user.id
-    approval.decided_at = datetime.now(UTC)
-
-    run.approval_action = payload.action
-    run.approval_actor_id = context.user.id
-    run.approval_reason = payload.reason
-    run.approval_at = datetime.now(UTC)
-
-    if payload.action == "deny":
-        run.status = "rejected"
-        run.completed_at = datetime.now(UTC)
-        run.error = payload.reason or "Approval denied"
-        await db.commit()
-        audit_event(
-            db,
-            action="agent_approval_decided",
-            org_id=context.org.id,
-            actor_id=context.user.id,
-            target_type="agent_approval",
-            target_id=str(approval.id),
-            meta={"action": payload.action, "tool": approval.tool_name, "run_id": str(run.id)},
+    if run.status != "waiting_approval":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Run is not waiting for approval (status: {run.status})",
         )
-        return approval
 
-    # allow: resume execution of the pending tool and continue the run.
+    user_roles = await _user_roles(db, context)
     run = await resume_agent_run(
         db,
         run,
-        "allow",
+        payload.action,
         payload.reason,
         context.user.id,
         settings,
+        user=context.user,
+        user_roles=user_roles,
+        approval_id=approval.id,
     )
+    await db.refresh(approval)
+    await db.refresh(run)
     await db.commit()
 
     audit_event(
@@ -514,6 +559,7 @@ async def decide_approval(
         target_id=str(approval.id),
         meta={"action": payload.action, "tool": approval.tool_name, "run_id": str(run.id)},
     )
+    await db.commit()
     return approval
 
 
@@ -569,8 +615,7 @@ async def create_tool(
     _: None = Depends(require_csrf),
 ):
     """Register a new tool (admin only)."""
-    if context.role not in ("owner", "admin"):
-        raise HTTPException(status_code=403, detail="Admin access required")
+    context.require_role("owner", "admin")
 
     stmt = select(AgentTool).where(
         AgentTool.org_id == context.org.id,
@@ -607,6 +652,7 @@ async def create_tool(
         target_id=str(tool.id),
         meta={"name": tool.name, "kind": tool.kind, "risk": tool.risk},
     )
+    await db.commit()
     return tool
 
 
@@ -619,8 +665,7 @@ async def update_tool(
     _: None = Depends(require_csrf),
 ):
     """Update a tool (admin only)."""
-    if context.role not in ("owner", "admin"):
-        raise HTTPException(status_code=403, detail="Admin access required")
+    context.require_role("owner", "admin")
 
     stmt = select(AgentTool).where(
         AgentTool.id == tool_id,
@@ -644,8 +689,9 @@ async def update_tool(
         actor_id=context.user.id,
         target_type="agent_tool",
         target_id=str(tool.id),
-        meta=update_data,
+        meta={key: str(value) for key, value in update_data.items()},
     )
+    await db.commit()
     return tool
 
 
@@ -657,8 +703,7 @@ async def delete_tool(
     _: None = Depends(require_csrf),
 ):
     """Delete a tool (admin only)."""
-    if context.role not in ("owner", "admin"):
-        raise HTTPException(status_code=403, detail="Admin access required")
+    context.require_role("owner", "admin")
 
     stmt = select(AgentTool).where(
         AgentTool.id == tool_id,
@@ -679,6 +724,7 @@ async def delete_tool(
         target_type="agent_tool",
         target_id=str(tool_id),
     )
+    await db.commit()
 
 
 # ===================== Tool Invocations (Audit) =====================
@@ -741,13 +787,17 @@ async def list_schedules(
 @router.post("/schedules", response_model=AgentScheduleOut, status_code=status.HTTP_201_CREATED)
 async def create_schedule(
     payload: AgentScheduleCreate,
+    request: Request,
     context: ContextDep,
     db: SessionDep,
+    settings: SettingsDep,
     workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
     _: None = Depends(require_csrf),
 ):
     """Create a one-shot or recurring agent schedule."""
+    _require_writer(context)
     workspace_id = await _get_workspace_id(context, db, workspace_id)
+    await _enforce_rate_limit(request, context, settings, "create_schedule")
     next_run_at = payload.next_run_at
     if next_run_at.tzinfo is None:
         next_run_at = next_run_at.replace(tzinfo=UTC)
@@ -782,6 +832,7 @@ async def create_schedule(
         target_id=str(schedule.id),
         meta={"agent_type": payload.agent_type, "interval_seconds": payload.interval_seconds},
     )
+    await db.commit()
     return schedule
 
 
@@ -812,8 +863,10 @@ async def update_schedule(
     context: ContextDep,
     db: SessionDep,
     workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+    _: None = Depends(require_csrf),
 ):
     """Update an agent schedule."""
+    _require_writer(context)
     workspace_id = await _get_workspace_id(context, db, workspace_id)
     stmt = select(AgentSchedule).where(
         AgentSchedule.id == schedule_id,
@@ -834,6 +887,17 @@ async def update_schedule(
 
     await db.commit()
     await db.refresh(schedule)
+
+    audit_event(
+        db,
+        action="agent_schedule_updated",
+        org_id=context.org.id,
+        actor_id=context.user.id,
+        target_type="agent_schedule",
+        target_id=str(schedule.id),
+        meta={"fields": sorted(update_data.keys())},
+    )
+    await db.commit()
     return schedule
 
 
@@ -843,8 +907,10 @@ async def delete_schedule(
     context: ContextDep,
     db: SessionDep,
     workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+    _: None = Depends(require_csrf),
 ):
     """Delete an agent schedule."""
+    _require_writer(context)
     workspace_id = await _get_workspace_id(context, db, workspace_id)
     stmt = select(AgentSchedule).where(
         AgentSchedule.id == schedule_id,
@@ -856,6 +922,14 @@ async def delete_schedule(
         raise HTTPException(status_code=404, detail="Agent schedule not found")
 
     await db.delete(schedule)
+    audit_event(
+        db,
+        action="agent_schedule_deleted",
+        org_id=context.org.id,
+        actor_id=context.user.id,
+        target_type="agent_schedule",
+        target_id=str(schedule_id),
+    )
     await db.commit()
 
 
@@ -865,7 +939,9 @@ async def enable_schedule(
     context: ContextDep,
     db: SessionDep,
     workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+    _: None = Depends(require_csrf),
 ):
+    _require_writer(context)
     workspace_id = await _get_workspace_id(context, db, workspace_id)
     stmt = select(AgentSchedule).where(
         AgentSchedule.id == schedule_id,
@@ -878,6 +954,15 @@ async def enable_schedule(
     schedule.enabled = True
     await db.commit()
     await db.refresh(schedule)
+    audit_event(
+        db,
+        action="agent_schedule_enabled",
+        org_id=context.org.id,
+        actor_id=context.user.id,
+        target_type="agent_schedule",
+        target_id=str(schedule.id),
+    )
+    await db.commit()
     return schedule
 
 
@@ -887,7 +972,9 @@ async def disable_schedule(
     context: ContextDep,
     db: SessionDep,
     workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+    _: None = Depends(require_csrf),
 ):
+    _require_writer(context)
     workspace_id = await _get_workspace_id(context, db, workspace_id)
     stmt = select(AgentSchedule).where(
         AgentSchedule.id == schedule_id,
@@ -900,4 +987,13 @@ async def disable_schedule(
     schedule.enabled = False
     await db.commit()
     await db.refresh(schedule)
+    audit_event(
+        db,
+        action="agent_schedule_disabled",
+        org_id=context.org.id,
+        actor_id=context.user.id,
+        target_type="agent_schedule",
+        target_id=str(schedule.id),
+    )
+    await db.commit()
     return schedule

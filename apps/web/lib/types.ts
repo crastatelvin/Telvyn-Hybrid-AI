@@ -363,7 +363,7 @@ export type AgentSchedule = {
 };
 
 export type AgentResumeRequest = {
-  approval_id: string;
+  approval_id?: string;
   action: "allow" | "deny";
   reason?: string;
 };

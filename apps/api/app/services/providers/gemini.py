@@ -22,6 +22,7 @@ from app.services.providers.base import (
 
 
 class GeminiProvider(ChatProvider):
+    supports_tools = True
     name = "gemini"
     provider_label = "Google Gemini"
 

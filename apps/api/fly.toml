@@ -45,6 +45,7 @@ primary_region = "sin"
   TELVYN_EMBEDDING_PROVIDER = "ollama"
   TELVYN_EMBEDDING_FALLBACK = "hash"
   TELVYN_RATE_LIMIT_BACKEND = "redis"
+  TELVYN_AGENT_ASYNC_EXECUTION = "true"
   # The supervisor starts clamd alongside uvicorn and the worker. ClamAV runs
   # on loopback; uploads fail closed (503) until it is ready.
   TELVYN_MALWARE_SCANNER = "clamav"

@@ -125,6 +125,8 @@ def friendly_http_error(response: httpx.Response, provider: str) -> ProviderErro
 class ChatProvider(ABC):
     name: str
     provider_label: str
+    #: Adapters that implement ``complete_with_tools`` set this to True.
+    supports_tools: bool = False
 
     def __init__(self, api_key: str | None, base_url: str, timeout: float = 90.0) -> None:
         self.api_key = api_key
