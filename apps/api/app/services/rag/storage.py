@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from app.config import Settings
 from app.errors import AppError, NotFoundError
@@ -33,6 +33,8 @@ class ObjectStorage(Protocol):
     async def delete(self, key: str) -> None: ...
 
     async def exists(self, key: str) -> bool: ...
+
+    async def list(self, prefix: str = "") -> list[dict[str, Any]]: ...
 
 
 class LocalObjectStorage:
@@ -72,6 +74,28 @@ class LocalObjectStorage:
 
     async def exists(self, key: str) -> bool:
         return await asyncio.to_thread(lambda: self._path(key).is_file())
+
+    async def list(self, prefix: str = "") -> list[dict[str, Any]]:
+        normalized = _safe_key(prefix) if prefix else ""
+
+        def scan() -> list[dict[str, Any]]:
+            if not self.root.exists():
+                return []
+            rows: list[dict[str, Any]] = []
+            for path in self.root.rglob("*"):
+                if not path.is_file():
+                    continue
+                key = path.relative_to(self.root).as_posix()
+                if normalized and not key.startswith(normalized):
+                    continue
+                stat = path.stat()
+                rows.append(
+                    {"key": key, "size": stat.st_size, "last_modified": stat.st_mtime}
+                )
+            rows.sort(key=lambda row: row["key"])
+            return rows
+
+        return await asyncio.to_thread(scan)
 
 
 class S3ObjectStorage:
@@ -158,6 +182,30 @@ class S3ObjectStorage:
                 return False
 
         return await asyncio.to_thread(check)
+
+    async def list(self, prefix: str = "") -> list[dict[str, Any]]:
+        normalized = _safe_key(prefix) if prefix else ""
+
+        def scan() -> list[dict[str, Any]]:
+            client = self._boto_client()
+            paginator = client.get_paginator("list_objects_v2")
+            kwargs: dict[str, Any] = {"Bucket": self.bucket}
+            if normalized:
+                kwargs["Prefix"] = normalized
+            rows: list[dict[str, Any]] = []
+            for page in paginator.paginate(**kwargs):
+                for item in page.get("Contents", []):
+                    modified = item.get("LastModified")
+                    rows.append(
+                        {
+                            "key": item["Key"],
+                            "size": item.get("Size", 0),
+                            "last_modified": modified.isoformat() if modified else None,
+                        }
+                    )
+            return rows
+
+        return await asyncio.to_thread(scan)
 
 
 def get_storage(settings: Settings) -> ObjectStorage:

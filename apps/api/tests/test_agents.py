@@ -236,6 +236,73 @@ class TestAgentTools:
         assert result["truncated"] is True
         assert len(result["body"]) <= 64
 
+    async def test_file_lifecycle_tools(self, settings):
+        from app.services.agents.tools import (
+            FileDeleteTool,
+            FileListTool,
+            FileReadTool,
+            FileSearchTool,
+            FileWriteTool,
+        )
+
+        run = MagicMock(spec=AgentRun)
+        run.org_id = uuid.uuid4()
+        run.workspace_id = uuid.uuid4()
+        other = MagicMock(spec=AgentRun)
+        other.org_id = run.org_id
+        other.workspace_id = uuid.uuid4()
+
+        write = FileWriteTool()
+        for target, key, content in (
+            (run, "notes/plan.txt", "alpha"),
+            (run, "notes/todo.md", "beta"),
+            (other, "notes/secret.txt", "gamma"),
+        ):
+            await write.execute(
+                None,
+                target,
+                None,
+                write.validate_args({"object_key": key, "content": content}),
+                None,
+                settings,
+            )
+
+        listing = FileListTool()
+        result = await listing.execute(None, run, None, listing.validate_args({}), None, settings)
+        assert [row["object_key"] for row in result["files"]] == ["notes/plan.txt", "notes/todo.md"]
+        assert result["count"] == 2
+        prefixed = await listing.execute(
+            None, run, None, listing.validate_args({"prefix": "notes"}), None, settings
+        )
+        assert prefixed["count"] == 2
+        with pytest.raises(ToolError):
+            listing.validate_args({"prefix": "../escape"})
+
+        search = FileSearchTool()
+        found = await search.execute(
+            None, run, None, search.validate_args({"query": "TODO"}), None, settings
+        )
+        assert [row["object_key"] for row in found["files"]] == ["notes/todo.md"]
+
+        read = FileReadTool()
+        content = await read.execute(
+            None, run, None, read.validate_args({"object_key": "notes/todo.md"}), None, settings
+        )
+        assert content["content"] == "beta"
+
+        delete = FileDeleteTool()
+        delete_args = delete.validate_args({"object_key": "notes/todo.md"})
+        assert delete.approval_required(delete_args) is True
+        deleted = await delete.execute(None, run, None, delete_args, None, settings)
+        assert deleted["status"] == "deleted"
+        with pytest.raises(ToolError):
+            await delete.execute(None, run, None, delete_args, None, settings)
+
+        remaining = await listing.execute(None, run, None, listing.validate_args({}), None, settings)
+        assert remaining["count"] == 1
+        other_list = await listing.execute(None, other, None, listing.validate_args({}), None, settings)
+        assert [row["object_key"] for row in other_list["files"]] == ["notes/secret.txt"]
+
     async def test_graph_query_validation(self):
         from app.services.agents.tools import GraphQueryTool
 
@@ -357,7 +424,10 @@ class TestAgentTools:
         assert tool_registry.get("knowledge_search") is not None
         assert tool_registry.get("execute_code") is not None
         assert tool_registry.get("file_read") is not None
+        assert tool_registry.get("file_list") is not None
+        assert tool_registry.get("file_search") is not None
         assert tool_registry.get("file_write") is not None
+        assert tool_registry.get("file_delete") is not None
         assert tool_registry.get("remember") is not None
         assert tool_registry.get("recall") is not None
         assert tool_registry.get("forget") is not None

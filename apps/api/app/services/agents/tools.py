@@ -9,6 +9,7 @@ Provides a permissioned tool registry and real executable tools:
 - ``document_read``: read an indexed workspace document
 - ``execute_code``: sandboxed Python execution (approval required)
 - ``file_read`` / ``file_write``: tenant/workspace-scoped object storage
+- ``file_list`` / ``file_search`` / ``file_delete``: agent file lifecycle
 - ``schedule_task``: create a one-shot or recurring background run (approval required)
 """
 
@@ -1062,6 +1063,30 @@ def _agent_object_key(run: AgentRun, object_key: str) -> str:
     return f"agent/{run.org_id}/{run.workspace_id}/{'/'.join(parts)}"
 
 
+def _agent_namespace(run: AgentRun) -> str:
+    return f"agent/{run.org_id}/{run.workspace_id}/"
+
+
+def _agent_prefix(run: AgentRun, subprefix: str = "") -> str:
+    raw = str(subprefix or "").strip().strip("/")
+    base = _agent_namespace(run)
+    if not raw:
+        return base
+    if "\\" in raw:
+        raise ToolError("Invalid object prefix", "INVALID_OBJECT_KEY")
+    parts = [part for part in raw.split("/") if part not in {"", "."}]
+    if any(part == ".." for part in parts):
+        raise ToolError("Invalid object prefix", "INVALID_OBJECT_KEY")
+    return base + "/".join(parts)
+
+
+def _relative_agent_key(run: AgentRun, key: str) -> str | None:
+    base = _agent_namespace(run)
+    if not key.startswith(base):
+        return None
+    return key[len(base) :]
+
+
 class FileReadTool(BaseTool):
     """Read a file from the workspace's agent storage namespace."""
 
@@ -1129,6 +1154,145 @@ class FileReadTool(BaseTool):
         }
 
 
+class FileListTool(BaseTool):
+    """List files in the workspace's agent storage namespace."""
+
+    name = "file_list"
+    description = (
+        "List files saved by agents in this workspace, optionally under a "
+        "directory prefix. Keys returned can be passed to file_read."
+    )
+    risk = "low"
+    requires_approval = False
+    config_schema = {
+        "type": "object",
+        "properties": {
+            "prefix": {
+                "type": "string",
+                "description": "Optional directory/file prefix relative to the workspace namespace",
+            },
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "default": 50,
+            },
+        },
+    }
+
+    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        prefix = str(args.get("prefix") or "").strip().strip("/")
+        if len(prefix) > 300 or "\\" in prefix or ".." in prefix.split("/"):
+            raise ToolError("Invalid object prefix", "INVALID_OBJECT_KEY")
+        limit = args.get("limit", 50)
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
+            limit = 50
+        return {"prefix": prefix, "limit": limit}
+
+    async def execute(
+        self,
+        session: AsyncSession,
+        run: AgentRun,
+        step: AgentStep,
+        args: dict[str, Any],
+        user: User | None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        del session, step, user
+        from app.services.rag.storage import get_storage
+
+        settings = settings or get_settings()
+        rows = await get_storage(settings).list(_agent_prefix(run, args["prefix"]))
+        files = []
+        for row in rows:
+            relative = _relative_agent_key(run, str(row.get("key", "")))
+            if relative is None:
+                continue
+            files.append(
+                {
+                    "object_key": relative,
+                    "size": row.get("size"),
+                    "last_modified": row.get("last_modified"),
+                }
+            )
+        limit = args["limit"]
+        return {
+            "prefix": args["prefix"],
+            "count": len(files),
+            "truncated": len(files) > limit,
+            "files": files[:limit],
+        }
+
+
+class FileSearchTool(BaseTool):
+    """Search file names in the workspace's agent storage namespace."""
+
+    name = "file_search"
+    description = (
+        "Search files saved by agents in this workspace by name (case-insensitive "
+        "substring match on the object key)."
+    )
+    risk = "low"
+    requires_approval = False
+    config_schema = {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "Substring to match in file names"},
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "default": 20,
+            },
+        },
+        "required": ["query"],
+    }
+
+    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        query = str(args.get("query") or "").strip()
+        if not query or len(query) > 200:
+            raise ToolError("query must be 1-200 characters", "INVALID_ARGS")
+        limit = args.get("limit", 20)
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
+            limit = 20
+        return {"query": query, "limit": limit}
+
+    async def execute(
+        self,
+        session: AsyncSession,
+        run: AgentRun,
+        step: AgentStep,
+        args: dict[str, Any],
+        user: User | None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        del session, step, user
+        from app.services.rag.storage import get_storage
+
+        settings = settings or get_settings()
+        needle = args["query"].lower()
+        rows = await get_storage(settings).list(_agent_namespace(run))
+        matches = []
+        for row in rows:
+            relative = _relative_agent_key(run, str(row.get("key", "")))
+            if relative is None or needle not in relative.lower():
+                continue
+            matches.append(
+                {
+                    "object_key": relative,
+                    "size": row.get("size"),
+                    "last_modified": row.get("last_modified"),
+                }
+            )
+        limit = args["limit"]
+        return {
+            "query": args["query"],
+            "count": len(matches),
+            "truncated": len(matches) > limit,
+            "files": matches[:limit],
+        }
+
+
 class FileWriteTool(BaseTool):
     """Write a file to the workspace's agent storage namespace."""
 
@@ -1189,6 +1353,55 @@ class FileWriteTool(BaseTool):
             "bytes": len(data),
             "status": "written",
         }
+
+
+class FileDeleteTool(BaseTool):
+    """Delete a file from the workspace's agent storage namespace."""
+
+    name = "file_delete"
+    description = "Delete a file saved by agents in this workspace. Requires human approval."
+    risk = "medium"
+    requires_approval = True
+    allowed_roles = {"owner", "admin", "member"}
+    config_schema = {
+        "type": "object",
+        "properties": {
+            "object_key": {
+                "type": "string",
+                "description": "Relative object key in this workspace's agent storage",
+            }
+        },
+        "required": ["object_key"],
+    }
+
+    def validate_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        key = str(args.get("object_key") or "").strip()
+        if not key:
+            raise ToolError("object_key cannot be empty", "INVALID_ARGS")
+        return {"object_key": key}
+
+    async def execute(
+        self,
+        session: AsyncSession,
+        run: AgentRun,
+        step: AgentStep,
+        args: dict[str, Any],
+        user: User | None,
+        settings: Settings | None = None,
+    ) -> dict[str, Any]:
+        del session, step, user
+        from app.services.rag.storage import get_storage
+
+        settings = settings or get_settings()
+        stored_key = _agent_object_key(run, args["object_key"])
+        storage = get_storage(settings)
+        try:
+            if not await storage.exists(stored_key):
+                raise ToolError("File not found", "OBJECT_NOT_FOUND")
+            await storage.delete(stored_key)
+        except AppError as exc:
+            raise ToolError(exc.message, exc.code) from exc
+        return {"object_key": args["object_key"], "status": "deleted"}
 
 
 class ScheduleTaskTool(BaseTool):
@@ -1659,7 +1872,10 @@ tool_registry.register(GraphQueryTool())
 tool_registry.register(DocumentReadTool())
 tool_registry.register(CodeExecutionTool())
 tool_registry.register(FileReadTool())
+tool_registry.register(FileListTool())
+tool_registry.register(FileSearchTool())
 tool_registry.register(FileWriteTool())
+tool_registry.register(FileDeleteTool())
 tool_registry.register(ScheduleTaskTool())
 tool_registry.register(RememberTool())
 tool_registry.register(RecallTool())
