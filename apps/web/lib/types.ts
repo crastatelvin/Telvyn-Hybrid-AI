@@ -404,6 +404,10 @@ export type AgentCancelRequest = {
   reason?: string;
 };
 
+export type AgentPauseRequest = {
+  reason?: string;
+};
+
 export type AgentReplayRequest = {
   reason?: string;
   from_checkpoint?: number | null;

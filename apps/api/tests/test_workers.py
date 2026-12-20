@@ -528,3 +528,33 @@ class TestRunAgentFencing:
         assert result["requeued"] == [str(run_id)]
         assert result["enqueued"] == 1
         assert enqueued == [run_id]
+
+
+async def test_run_agent_step_stops_when_run_is_paused(worker_ctx, monkeypatch):
+    settings, sessionmaker = worker_ctx
+    from app.services.agents.state_machine import pause_agent_run, run_agent_step
+
+    async with sessionmaker() as session:
+        org, user, workspace = await _make_workspace_and_user(session)
+        run_id = await _make_run(session, org, user, workspace, max_attempts=3)
+
+    async with sessionmaker() as session:
+        claim = await claim_run(session, run_id, owner="worker-1", settings=settings)
+        await session.commit()
+    assert claim.lease is not None
+    token = claim.lease.token
+
+    async with sessionmaker() as session:
+        run = await session.get(AgentRun, run_id)
+        await pause_agent_run(session, run, "human pause", None)
+        await session.commit()
+
+    def _fail(*args, **kwargs):
+        raise AssertionError("provider must not be called after a pause")
+
+    monkeypatch.setattr("app.services.agents.state_machine.build_provider", _fail)
+
+    async with sessionmaker() as session:
+        run = await session.get(AgentRun, run_id)
+        result = await run_agent_step(session, run, None, [], settings, lease_token=token)
+        assert result.status == "paused"

@@ -42,7 +42,7 @@ TERMINAL_STATUSES = (
 
 # Statuses after which an SSE progress stream has nothing further to report
 # until a human acts.
-SETTLED_STREAM_STATUSES = TERMINAL_STATUSES + ("waiting_approval",)
+SETTLED_STREAM_STATUSES = TERMINAL_STATUSES + ("waiting_approval", "paused")
 
 
 class LeaseLostError(RuntimeError):
@@ -178,6 +178,8 @@ async def claim_run(
         return ClaimResult(None, "missing", None)
     if run.status in TERMINAL_STATUSES:
         return ClaimResult(None, "terminal", run)
+    if run.status == "paused":
+        return ClaimResult(None, "paused", run)
     if run.status == "waiting_approval":
         return ClaimResult(None, "awaiting_approval", run)
     if run.attempt >= run.max_attempts:

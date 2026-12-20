@@ -51,6 +51,7 @@ from app.services.agents.schemas import (
     AgentCancelRequest,
     AgentMemoryCreate,
     AgentMemoryOut,
+    AgentPauseRequest,
     AgentProfileCreate,
     AgentProfileOut,
     AgentProfileUpdate,
@@ -69,7 +70,9 @@ from app.services.agents.schemas import (
 )
 from app.services.agents.state_machine import (
     cancel_agent_run,
+    continue_agent_run,
     create_agent_run,
+    pause_agent_run,
     replay_agent_run,
     resume_agent_run,
     run_agent_step,
@@ -536,38 +539,14 @@ async def stream_run_events(
     )
 
 
-@router.post("/runs/{run_id}/execute", response_model=AgentRunOut)
-async def execute_run_step(
-    run_id: uuid.UUID,
+async def _dispatch_or_execute_run(
     request: Request,
     context: ContextDep,
     db: SessionDep,
     settings: SettingsDep,
-    workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
-    _: None = Depends(require_csrf),
-):
-    """Execute (or enqueue) one or more super-steps of the agent run."""
-    _require_writer(context)
-    workspace_id = await _get_workspace_id(context, db, workspace_id)
-    await _enforce_rate_limit(request, context, settings, "execute_run")
-    stmt = select(AgentRun).where(
-        AgentRun.id == run_id,
-        AgentRun.org_id == context.org.id,
-        AgentRun.workspace_id == workspace_id,
-    )
-    run = (await db.execute(stmt)).scalar_one_or_none()
-    if not run:
-        raise HTTPException(status_code=404, detail="Agent run not found")
-
-    if run.status not in ("pending", "running", "approved"):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Cannot execute run in status '{run.status}'",
-        )
-    await enforce_org_agent_limits(
-        db, settings, context.org.id, exclude_run_id=run.id
-    )
-
+    run: AgentRun,
+) -> AgentRun:
+    """Enqueue async execution, or claim a lease and run inline."""
     dispatched = False
     if settings.agent_async_execution:
         try:
@@ -628,6 +607,115 @@ async def execute_run_step(
     )
     await db.commit()
     return run
+
+
+@router.post("/runs/{run_id}/execute", response_model=AgentRunOut)
+async def execute_run_step(
+    run_id: uuid.UUID,
+    request: Request,
+    context: ContextDep,
+    db: SessionDep,
+    settings: SettingsDep,
+    workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+    _: None = Depends(require_csrf),
+):
+    """Execute (or enqueue) one or more super-steps of the agent run."""
+    _require_writer(context)
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    await _enforce_rate_limit(request, context, settings, "execute_run")
+    stmt = select(AgentRun).where(
+        AgentRun.id == run_id,
+        AgentRun.org_id == context.org.id,
+        AgentRun.workspace_id == workspace_id,
+    )
+    run = (await db.execute(stmt)).scalar_one_or_none()
+    if not run:
+        raise HTTPException(status_code=404, detail="Agent run not found")
+
+    if run.status not in ("pending", "running", "approved"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot execute run in status '{run.status}'",
+        )
+    await enforce_org_agent_limits(
+        db, settings, context.org.id, exclude_run_id=run.id
+    )
+
+    return await _dispatch_or_execute_run(request, context, db, settings, run)
+
+
+@router.post("/runs/{run_id}/pause", response_model=AgentRunOut)
+async def pause_run(
+    run_id: uuid.UUID,
+    context: ContextDep,
+    db: SessionDep,
+    payload: AgentPauseRequest | None = None,
+    workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+    _: None = Depends(require_csrf),
+):
+    """Pause a run between super-steps.
+
+    A live worker notices the status change at its next boundary, drops the
+    in-flight step, and stops at the last committed checkpoint.
+    """
+    _require_writer(context)
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    run = (
+        await db.execute(
+            select(AgentRun).where(
+                AgentRun.id == run_id,
+                AgentRun.org_id == context.org.id,
+                AgentRun.workspace_id == workspace_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not run:
+        raise HTTPException(status_code=404, detail="Agent run not found")
+
+    run = await pause_agent_run(
+        db, run, payload.reason if payload else None, context.user.id
+    )
+    await db.commit()
+    return run
+
+
+@router.post("/runs/{run_id}/continue", response_model=AgentRunOut)
+async def continue_run(
+    run_id: uuid.UUID,
+    request: Request,
+    context: ContextDep,
+    db: SessionDep,
+    settings: SettingsDep,
+    workspace_id: uuid.UUID = Query(..., description="Workspace ID"),
+    _: None = Depends(require_csrf),
+):
+    """Resume a paused run, returning to approval or dispatch."""
+    _require_writer(context)
+    workspace_id = await _get_workspace_id(context, db, workspace_id)
+    await _enforce_rate_limit(request, context, settings, "continue_run")
+    run = (
+        await db.execute(
+            select(AgentRun).where(
+                AgentRun.id == run_id,
+                AgentRun.org_id == context.org.id,
+                AgentRun.workspace_id == workspace_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not run:
+        raise HTTPException(status_code=404, detail="Agent run not found")
+    if run.status != "paused":
+        raise HTTPException(
+            status_code=400, detail=f"Run is not paused (status: {run.status})"
+        )
+    await enforce_org_agent_limits(
+        db, settings, context.org.id, exclude_run_id=run.id
+    )
+    run = await continue_agent_run(db, run)
+    await db.commit()
+    if run.status == "waiting_approval":
+        return run
+    return await _dispatch_or_execute_run(request, context, db, settings, run)
 
 
 @router.post("/runs/{run_id}/resume", response_model=AgentRunOut)

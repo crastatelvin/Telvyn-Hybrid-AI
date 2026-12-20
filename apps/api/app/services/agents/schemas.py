@@ -216,6 +216,10 @@ class AgentCancelRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=1000)
 
 
+class AgentPauseRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=1000)
+
+
 # ---------------------------------------------------------------------------
 # Schedules
 # ---------------------------------------------------------------------------

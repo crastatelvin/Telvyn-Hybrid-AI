@@ -2,6 +2,7 @@ import type {
   AgentApproval,
   AgentCancelRequest,
   AgentMemory,
+  AgentPauseRequest,
   AgentProfile,
   AgentReplayRequest,
   AgentResumeRequest,
@@ -410,6 +411,15 @@ export const api = {
     apiFetch<AgentRun>(`/agents/runs/${runId}/cancel?workspace_id=${encodeURIComponent(workspaceId)}`, {
       method: "POST",
       ...(body ? { body } : {}),
+    }),
+  agentRunPause: (runId: string, workspaceId: string, body?: AgentPauseRequest) =>
+    apiFetch<AgentRun>(`/agents/runs/${runId}/pause?workspace_id=${encodeURIComponent(workspaceId)}`, {
+      method: "POST",
+      ...(body ? { body } : {}),
+    }),
+  agentRunContinue: (runId: string, workspaceId: string) =>
+    apiFetch<AgentRun>(`/agents/runs/${runId}/continue?workspace_id=${encodeURIComponent(workspaceId)}`, {
+      method: "POST",
     }),
   agentRunReplay: (runId: string, workspaceId: string, body?: AgentReplayRequest) =>
     apiFetch<AgentRun>(`/agents/runs/${runId}/replay?workspace_id=${encodeURIComponent(workspaceId)}`, {

@@ -37,6 +37,7 @@ from app.db import get_session_factory, utcnow
 from app.errors import AppError, ConflictError, ForbiddenError, NotFoundError
 from app.models import Conversation, Message, User
 from app.services.agents.leases import (
+    TERMINAL_STATUSES,
     LeaseLostError,
     acquire_resume_lease,
     add_system_step,
@@ -1287,6 +1288,18 @@ async def _run_agent_loop(
             if db_status == "cancelled":
                 state.cancelled = True
                 externally_cancelled = True
+            elif db_status == "paused":
+                # The pause endpoint cleared the lease. Drop the in-flight
+                # super-step and stop at the last durable checkpoint.
+                run_id_value = run.id
+                await session.rollback()
+                fresh = await session.get(
+                    AgentRun, run_id_value, populate_existing=True
+                )
+                if fresh is None:  # pragma: no cover - row deleted mid-run
+                    await session.refresh(run)
+                    return run
+                return fresh
             elif lease_token is not None and db_status != "running":
                 # Another process finalized or reassigned this run.
                 raise LeaseLostError(f"Run {run.id} is no longer running under this lease")
@@ -1632,9 +1645,13 @@ async def _run_agent_loop(
 
     if externally_cancelled and lease_token is not None:
         # The cancel endpoint already recorded the terminal state and checkpoint.
+        run_id_value = run.id
         await session.rollback()
-        fresh = await session.get(AgentRun, run.id, populate_existing=True)
-        return fresh or run
+        fresh = await session.get(AgentRun, run_id_value, populate_existing=True)
+        if fresh is None:  # pragma: no cover - row deleted mid-run
+            await session.refresh(run)
+            return run
+        return fresh
 
     # Transient provider failures retry from the last durable checkpoint while
     # attempts remain; the worker schedules a delayed job via next_attempt_at.
@@ -2006,6 +2023,82 @@ async def cancel_agent_run(
     state.completed_at = utcnow()
     state.error = run.error
     await _save_checkpoint(checkpointer, config, state)
+    return run
+
+
+async def pause_agent_run(
+    session: AsyncSession,
+    run: AgentRun,
+    reason: str | None,
+    actor_id: uuid.UUID | None,
+) -> AgentRun:
+    """Pause a run between super-steps and release its execution lease.
+
+    A live worker notices the status change at its next super-step boundary,
+    rolls back the in-flight step, and returns; the last committed checkpoint
+    is the resume point.
+    """
+    if run.status in TERMINAL_STATUSES:
+        raise ConflictError(f"Cannot pause a run in status '{run.status}'.")
+    if run.status == "paused":
+        return run
+    previous_status = run.status
+    run.status = "paused"
+    run.error = None
+    run.next_attempt_at = None
+    run.lease_owner = None
+    run.lease_token = None
+    run.lease_expires_at = None
+    await add_system_step(
+        session,
+        run,
+        "paused",
+        input={
+            "reason": reason,
+            "actor_id": str(actor_id) if actor_id else None,
+            "previous_status": previous_status,
+        },
+        output={"status": "paused"},
+    )
+    record_audit(
+        session,
+        action="agent_run_paused",
+        org_id=run.org_id,
+        actor_id=actor_id,
+        target_type="agent_run",
+        target_id=str(run.id),
+        meta={"reason": reason, "previous_status": previous_status},
+    )
+    return run
+
+
+async def continue_agent_run(session: AsyncSession, run: AgentRun) -> AgentRun:
+    """Resume a paused run.
+
+    If an approval is still pending the run returns to ``waiting_approval`` so
+    the decision can be made; otherwise it returns to ``pending`` and is ready
+    to execute. The caller commits and dispatches.
+    """
+    if run.status != "paused":
+        raise ConflictError(f"Run is not paused (status: {run.status}).")
+    pending_approval = await session.scalar(
+        select(AgentApproval.id).where(
+            AgentApproval.run_id == run.id,
+            AgentApproval.org_id == run.org_id,
+            AgentApproval.action == "pending",
+        )
+    )
+    run.status = "waiting_approval" if pending_approval is not None else "pending"
+    run.next_attempt_at = None
+    await add_system_step(session, run, "continued", output={"status": run.status})
+    record_audit(
+        session,
+        action="agent_run_continued",
+        org_id=run.org_id,
+        target_type="agent_run",
+        target_id=str(run.id),
+        meta={"status": run.status},
+    )
     return run
 
 

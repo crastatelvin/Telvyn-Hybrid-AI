@@ -2368,6 +2368,119 @@ class TestAgentAPI:
         assert reserved.status_code == 400
         assert "__" in reserved.text
 
+    async def test_pause_and_continue_pending_run(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        from app.services.providers.base import CompletionResult
+
+        create = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={"agent_type": "general", "goal": "Pause me"},
+            headers=auth_headers,
+        )
+        run_id = create.json()["id"]
+
+        paused = await client.post(
+            f"/api/v1/agents/runs/{run_id}/pause?workspace_id={workspace_id}",
+            json={"reason": "human check"},
+            headers=auth_headers,
+        )
+        assert paused.status_code == 200, paused.text
+        assert paused.json()["status"] == "paused"
+        again = await client.post(
+            f"/api/v1/agents/runs/{run_id}/pause?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert again.status_code == 200
+        assert again.json()["status"] == "paused"
+
+        blocked = await client.post(
+            f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert blocked.status_code == 400
+
+        class _FakeAgentProvider:
+            async def complete_with_tools(
+                self, messages, tools, model, *, max_tokens, temperature
+            ):
+                return CompletionResult(content="Done.", tool_calls=[])
+
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider",
+            lambda *a, **k: _FakeAgentProvider(),
+        )
+        # Continuing dispatches immediately, so the run executes here.
+        continued = await client.post(
+            f"/api/v1/agents/runs/{run_id}/continue?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert continued.status_code == 200, continued.text
+        assert continued.json()["status"] == "completed"
+
+        terminal = await client.post(
+            f"/api/v1/agents/runs/{run_id}/pause?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert terminal.status_code == 409
+
+    async def test_pause_waiting_approval_roundtrip(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+        workspace_id: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        provider = self._sequence_provider()
+        monkeypatch.setattr(
+            "app.services.agents.state_machine.build_provider", lambda *a, **k: provider
+        )
+        create = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={"agent_type": "general", "goal": "Approval then pause"},
+            headers=auth_headers,
+        )
+        run_id = create.json()["id"]
+        executed = await client.post(
+            f"/api/v1/agents/runs/{run_id}/execute?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert executed.status_code == 200, executed.text
+        assert executed.json()["status"] == "waiting_approval"
+
+        paused = await client.post(
+            f"/api/v1/agents/runs/{run_id}/pause?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert paused.status_code == 200
+        assert paused.json()["status"] == "paused"
+
+        continued = await client.post(
+            f"/api/v1/agents/runs/{run_id}/continue?workspace_id={workspace_id}",
+            headers=auth_headers,
+        )
+        assert continued.status_code == 200, continued.text
+        assert continued.json()["status"] == "waiting_approval"
+
+        approvals = (
+            await client.get(
+                f"/api/v1/agents/runs/{run_id}/approvals?workspace_id={workspace_id}",
+                headers=auth_headers,
+            )
+        ).json()
+        approval_id = approvals[0]["id"]
+        decided = await client.post(
+            f"/api/v1/agents/approvals/{approval_id}/decide?workspace_id={workspace_id}",
+            json={"action": "deny", "reason": "no longer needed"},
+            headers=auth_headers,
+        )
+        assert decided.status_code == 200, decided.text
+        assert decided.json()["action"] == "deny"
+
     async def test_viewer_cannot_create_or_execute_runs(
         self,
         client: httpx.AsyncClient,
@@ -2409,6 +2522,18 @@ class TestAgentAPI:
             headers=viewer_headers,
         )
         assert denied.status_code == 403
+
+        owner_run = await client.post(
+            f"/api/v1/agents/runs?workspace_id={workspace_id}",
+            json={"agent_type": "general", "goal": "owner run"},
+            headers=auth_headers,
+        )
+        assert owner_run.status_code == 201, owner_run.text
+        denied_pause = await client.post(
+            f"/api/v1/agents/runs/{owner_run.json()['id']}/pause?workspace_id={workspace_id}",
+            headers=viewer_headers,
+        )
+        assert denied_pause.status_code == 403
 
 
     async def test_memory_api_create_list_delete_and_permissions(

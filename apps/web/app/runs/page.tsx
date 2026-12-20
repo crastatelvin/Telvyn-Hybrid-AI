@@ -29,6 +29,7 @@ function statusBadge(status: string) {
     failed: "bg-red-500/10 text-red-300 border-red-500/30",
     cancelled: "bg-zinc-500/10 text-zinc-300 border-zinc-500/30",
     rejected: "bg-red-500/10 text-red-300 border-red-500/30",
+    paused: "bg-sky-500/10 text-sky-300 border-sky-500/30",
   };
   return map[status] ?? "border-zinc-500/30 text-zinc-400";
 }
@@ -279,6 +280,28 @@ export default function RunsPage() {
     }
   }
 
+  async function pauseRun(runId: string, reason?: string) {
+    setError(null);
+    try {
+      await api.agentRunPause(runId, workspaceId, reason ? { reason } : undefined);
+      setNotice("Run paused.");
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to pause run.");
+    }
+  }
+
+  async function continueRun(runId: string) {
+    setError(null);
+    try {
+      await api.agentRunContinue(runId, workspaceId);
+      setNotice("Run continued.");
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to continue run.");
+    }
+  }
+
   async function replayRun(runId: string, reason?: string, fromCheckpoint?: number) {
     setError(null);
     try {
@@ -493,6 +516,8 @@ export default function RunsPage() {
             onExecute={() => executeRun(detail.id)}
             onResume={(action, reason, approvalId) => resumeRun(detail.id, action, reason, approvalId)}
             onCancel={(reason) => cancelRun(detail.id, reason)}
+            onPause={(reason) => pauseRun(detail.id, reason)}
+            onContinue={() => continueRun(detail.id)}
             onReplay={(reason, fromCheckpoint) => replayRun(detail.id, reason, fromCheckpoint)}
             canWrite={canWrite}
           />
@@ -1244,6 +1269,8 @@ function RunDetail({
   onExecute,
   onResume,
   onCancel,
+  onPause,
+  onContinue,
   onReplay,
   canWrite,
 }: {
@@ -1252,6 +1279,8 @@ function RunDetail({
   onExecute: () => void;
   onResume: (action: "allow" | "deny", reason?: string, approvalId?: string) => void;
   onCancel: (reason?: string) => void;
+  onPause: (reason?: string) => void;
+  onContinue: () => void;
   onReplay: (reason?: string, fromCheckpoint?: number) => void;
   canWrite: boolean;
 }) {
@@ -1541,6 +1570,20 @@ function RunDetail({
             </button>
           </>
         )}
+        <button
+          onClick={() => onPause()}
+          disabled={!canWrite || ["completed", "failed", "cancelled", "rejected", "budget_exhausted", "paused"].includes(run.status)}
+          className="btn border border-sky-500/30 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 disabled:opacity-40"
+        >
+          Pause
+        </button>
+        <button
+          onClick={onContinue}
+          disabled={!canWrite || run.status !== "paused"}
+          className="btn border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40"
+        >
+          Continue
+        </button>
         <button
           onClick={() => onCancel()}
           disabled={!canWrite || ["completed", "failed", "cancelled", "rejected", "budget_exhausted"].includes(run.status)}
