@@ -38,6 +38,7 @@ from app.services.agents.memory import (
 from app.services.agents.models import (
     AgentApproval,
     AgentMemory,
+    AgentProfile,
     AgentRun,
     AgentSchedule,
     AgentStep,
@@ -50,6 +51,9 @@ from app.services.agents.schemas import (
     AgentCancelRequest,
     AgentMemoryCreate,
     AgentMemoryOut,
+    AgentProfileCreate,
+    AgentProfileOut,
+    AgentProfileUpdate,
     AgentReplayRequest,
     AgentResumeRequest,
     AgentRunCreate,
@@ -137,6 +141,53 @@ async def _user_roles(db: SessionDep, context: ContextDep) -> list[str]:
     return list((await db.execute(membership_stmt)).scalars().all())
 
 
+async def _resolve_profile(
+    db: SessionDep, context: ContextDep, profile_id: uuid.UUID | None
+) -> AgentProfile | None:
+    """Load an org-scoped profile or raise 404/400."""
+    if profile_id is None:
+        return None
+    profile = (
+        await db.execute(
+            select(AgentProfile).where(
+                AgentProfile.id == profile_id,
+                AgentProfile.org_id == context.org.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Agent profile not found")
+    if not profile.enabled:
+        raise HTTPException(status_code=400, detail="Agent profile is disabled")
+    return profile
+
+
+def _profile_overrides(
+    payload: AgentRunCreate, profile: AgentProfile | None
+) -> dict[str, Any]:
+    """Profile values for fields the caller did not set explicitly."""
+    if profile is None:
+        return {}
+    explicit = payload.model_fields_set
+    overrides: dict[str, Any] = {}
+    for field in (
+        "agent_type",
+        "provider",
+        "model",
+        "max_steps",
+        "max_tokens",
+        "max_cost_usd",
+        "planning_enabled",
+        "critic_enabled",
+    ):
+        if field in explicit:
+            continue
+        value = getattr(profile, field)
+        if value is not None:
+            overrides[field] = value
+    return overrides
+
+
 # ===================== Run Progress Streaming =====================
 
 
@@ -217,25 +268,39 @@ async def create_run(
             or conversation.workspace_id != workspace_id
         ):
             raise HTTPException(status_code=404, detail="Conversation not found")
+
+    profile = await _resolve_profile(db, context, payload.profile_id)
+    overrides = _profile_overrides(payload, profile)
+    run_context = dict(payload.context or {})
+    if profile is not None:
+        # Snapshot the profile into the run so later edits cannot change an
+        # already-created (or replayed) run.
+        run_context["agent_profile"] = {
+            "id": str(profile.id),
+            "name": profile.name,
+            "instructions": profile.instructions,
+            "allowed_tools": profile.allowed_tools,
+        }
+
     run = await create_agent_run(
         session=db,
         org_id=context.org.id,
         workspace_id=workspace_id,
         user_id=context.user.id,
-        agent_type=payload.agent_type,
-        provider=payload.provider,
-        model=payload.model,
+        agent_type=overrides.get("agent_type", payload.agent_type),
+        provider=overrides.get("provider", payload.provider),
+        model=overrides.get("model", payload.model),
         goal=payload.goal,
         conversation_id=payload.conversation_id,
-        context=payload.context,
+        context=run_context or None,
         schedule_id=payload.schedule_id,
         replay_of_run_id=payload.replay_of_run_id,
-        max_steps=payload.max_steps,
-        max_tokens=payload.max_tokens,
-        max_cost_usd=payload.max_cost_usd,
+        max_steps=overrides.get("max_steps", payload.max_steps),
+        max_tokens=overrides.get("max_tokens", payload.max_tokens),
+        max_cost_usd=overrides.get("max_cost_usd", payload.max_cost_usd),
         requires_approval=payload.requires_approval,
-        planning_enabled=payload.planning_enabled,
-        critic_enabled=payload.critic_enabled,
+        planning_enabled=overrides.get("planning_enabled", payload.planning_enabled),
+        critic_enabled=overrides.get("critic_enabled", payload.critic_enabled),
         max_attempts=settings.agent_max_attempts,
     )
     await db.commit()
@@ -986,6 +1051,160 @@ async def delete_tool(
         actor_id=context.user.id,
         target_type="agent_tool",
         target_id=str(tool_id),
+    )
+    await db.commit()
+
+
+# ===================== Profiles =====================
+
+
+@router.get("/profiles", response_model=list[AgentProfileOut])
+async def list_profiles(context: ContextDep, db: SessionDep):
+    """List this organization's reusable agent profiles."""
+    stmt = (
+        select(AgentProfile)
+        .where(AgentProfile.org_id == context.org.id)
+        .order_by(AgentProfile.name)
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+@router.post(
+    "/profiles", response_model=AgentProfileOut, status_code=status.HTTP_201_CREATED
+)
+async def create_profile(
+    payload: AgentProfileCreate,
+    context: ContextDep,
+    db: SessionDep,
+    _: None = Depends(require_csrf),
+):
+    """Create a reusable agent profile (admin only)."""
+    context.require_role("owner", "admin")
+    existing = (
+        await db.execute(
+            select(AgentProfile).where(
+                AgentProfile.org_id == context.org.id,
+                AgentProfile.name == payload.name,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(status_code=409, detail="Agent profile name already exists")
+    profile = AgentProfile(
+        org_id=context.org.id, created_by=context.user.id, **payload.model_dump()
+    )
+    db.add(profile)
+    await db.commit()
+    await db.refresh(profile)
+
+    audit_event(
+        db,
+        action="agent_profile_created",
+        org_id=context.org.id,
+        actor_id=context.user.id,
+        target_type="agent_profile",
+        target_id=str(profile.id),
+        meta={"name": profile.name, "allowed_tools": profile.allowed_tools},
+    )
+    await db.commit()
+    return profile
+
+
+@router.get("/profiles/{profile_id}", response_model=AgentProfileOut)
+async def get_profile(profile_id: uuid.UUID, context: ContextDep, db: SessionDep):
+    """Get one agent profile."""
+    profile = (
+        await db.execute(
+            select(AgentProfile).where(
+                AgentProfile.id == profile_id,
+                AgentProfile.org_id == context.org.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Agent profile not found")
+    return profile
+
+
+@router.patch("/profiles/{profile_id}", response_model=AgentProfileOut)
+async def update_profile(
+    profile_id: uuid.UUID,
+    payload: AgentProfileUpdate,
+    context: ContextDep,
+    db: SessionDep,
+    _: None = Depends(require_csrf),
+):
+    """Update an agent profile (admin only). Existing runs keep their snapshot."""
+    context.require_role("owner", "admin")
+    profile = (
+        await db.execute(
+            select(AgentProfile).where(
+                AgentProfile.id == profile_id,
+                AgentProfile.org_id == context.org.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Agent profile not found")
+
+    update_data = payload.model_dump(exclude_unset=True)
+    new_name = update_data.get("name")
+    if new_name is not None and new_name != profile.name:
+        duplicate = (
+            await db.execute(
+                select(AgentProfile.id).where(
+                    AgentProfile.org_id == context.org.id,
+                    AgentProfile.name == new_name,
+                )
+            )
+        ).scalar_one_or_none()
+        if duplicate is not None:
+            raise HTTPException(status_code=409, detail="Agent profile name already exists")
+    for field, value in update_data.items():
+        setattr(profile, field, value)
+    await db.commit()
+    await db.refresh(profile)
+
+    audit_event(
+        db,
+        action="agent_profile_updated",
+        org_id=context.org.id,
+        actor_id=context.user.id,
+        target_type="agent_profile",
+        target_id=str(profile.id),
+        meta={"fields": sorted(update_data.keys())},
+    )
+    await db.commit()
+    return profile
+
+
+@router.delete("/profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_profile(
+    profile_id: uuid.UUID,
+    context: ContextDep,
+    db: SessionDep,
+    _: None = Depends(require_csrf),
+):
+    """Delete an agent profile (admin only). Existing runs keep their snapshot."""
+    context.require_role("owner", "admin")
+    profile = (
+        await db.execute(
+            select(AgentProfile).where(
+                AgentProfile.id == profile_id,
+                AgentProfile.org_id == context.org.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Agent profile not found")
+    await db.delete(profile)
+    audit_event(
+        db,
+        action="agent_profile_deleted",
+        org_id=context.org.id,
+        actor_id=context.user.id,
+        target_type="agent_profile",
+        target_id=str(profile_id),
     )
     await db.commit()
 

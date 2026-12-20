@@ -39,9 +39,18 @@ def _safe_source(source: str) -> str:
     return (source or "unknown")[:_MAX_TAG]
 
 
-def wrap_untrusted(source: str, text: str, *, max_chars: int | None = None) -> str:
-    """Wrap untrusted text in a non-breakable untrusted-content frame."""
-    body = text or ""
+def wrap_untrusted(source: str, text: Any, *, max_chars: int | None = None) -> str:
+    """Wrap untrusted content in a non-breakable untrusted-content frame.
+
+    ``text`` may be a string or any JSON-serializable value (tool results are
+    commonly dicts).
+    """
+    if isinstance(text, str):
+        body = text
+    elif text is None:
+        body = ""
+    else:
+        body = json.dumps(text, ensure_ascii=False, separators=(",", ":"), default=str)
     if max_chars is not None and len(body) > max_chars:
         body = body[:max_chars] + "\n[truncated]"
     safe = _neutralize(body)
@@ -56,8 +65,4 @@ def wrap_untrusted(source: str, text: str, *, max_chars: int | None = None) -> s
 
 def wrap_tool_result(tool_name: str, result: Any) -> str:
     """Serialize and frame a tool result for the model."""
-    if isinstance(result, str):
-        body = result
-    else:
-        body = json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
-    return wrap_untrusted(f"tool:{tool_name}", body)
+    return wrap_untrusted(f"tool:{tool_name}", result)

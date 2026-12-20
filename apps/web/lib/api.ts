@@ -2,6 +2,7 @@ import type {
   AgentApproval,
   AgentCancelRequest,
   AgentMemory,
+  AgentProfile,
   AgentReplayRequest,
   AgentResumeRequest,
   AgentRun,
@@ -387,6 +388,7 @@ export const api = {
     requires_approval?: boolean;
     planning_enabled?: boolean;
     critic_enabled?: boolean;
+    profile_id?: string | null;
   }) =>
     apiFetch<AgentRun>(`/agents/runs?workspace_id=${encodeURIComponent(workspaceId)}`, {
       method: "POST",
@@ -509,4 +511,38 @@ export const api = {
     apiFetch<{ name: string; label: string; description: string; risk: string; requires_approval: boolean; config_schema: Record<string, unknown> | null }[]>(
       `/agents/tools/available?workspace_id=${encodeURIComponent(workspaceId)}`,
     ),
+  agentProfiles: () => apiFetch<AgentProfile[]>("/agents/profiles"),
+  agentProfileCreate: (body: {
+    name: string;
+    description?: string | null;
+    agent_type?: string;
+    instructions?: string | null;
+    provider?: string | null;
+    model?: string | null;
+    allowed_tools?: string[] | null;
+    max_steps?: number;
+    max_tokens?: number;
+    max_cost_usd?: number | null;
+    planning_enabled?: boolean;
+    critic_enabled?: boolean;
+    enabled?: boolean;
+  }) => apiFetch<AgentProfile>("/agents/profiles", { body }),
+  agentProfileUpdate: (profileId: string, body: Partial<{
+    name: string;
+    description: string | null;
+    agent_type: string;
+    instructions: string | null;
+    provider: string | null;
+    model: string | null;
+    allowed_tools: string[] | null;
+    max_steps: number;
+    max_tokens: number;
+    max_cost_usd: number | null;
+    planning_enabled: boolean;
+    critic_enabled: boolean;
+    enabled: boolean;
+  }>) =>
+    apiFetch<AgentProfile>(`/agents/profiles/${profileId}`, { method: "PATCH", body }),
+  agentProfileDelete: (profileId: string) =>
+    apiFetch<void>(`/agents/profiles/${profileId}`, { method: "DELETE" }),
 };

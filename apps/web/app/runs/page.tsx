@@ -1,12 +1,13 @@
 "use client";
 
-import { Activity, Brain, CalendarClock, FileText, Link2, Loader2, Play, Plus, ShieldCheck, Trash2, X } from "lucide-react";
+import { Activity, Brain, CalendarClock, FileText, Link2, Loader2, Play, Plus, ShieldCheck, Trash2, UserCog, X } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type {
   AgentApproval,
   AgentMemory,
+  AgentProfile,
   AgentRun,
   AgentRunDetail,
   AgentSchedule,
@@ -67,6 +68,8 @@ export default function RunsPage() {
   const [runs, setRuns] = useState<AgentRun[]>([]);
   const [schedules, setSchedules] = useState<AgentSchedule[]>([]);
   const [memories, setMemories] = useState<AgentMemory[]>([]);
+  const [profiles, setProfiles] = useState<AgentProfile[]>([]);
+  const [profileId, setProfileId] = useState("");
   const [providers, setProviders] = useState<ProviderOption[]>([]);
   const [detail, setDetail] = useState<AgentRunDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -99,14 +102,16 @@ export default function RunsPage() {
     if (!workspaceId) return;
     setLoading(true);
     try {
-      const [rows, scheduleRows, memoryRows] = await Promise.all([
+      const [rows, scheduleRows, memoryRows, profileRows] = await Promise.all([
         api.agentRuns(workspaceId, { limit: 50 }),
         api.agentSchedules(workspaceId),
         api.agentMemories(workspaceId),
+        api.agentProfiles(),
       ]);
       setRuns(rows);
       setSchedules(scheduleRows);
       setMemories(memoryRows);
+      setProfiles(profileRows);
       if (viewDetail) {
         await loadDetail(activeRunId);
       } else {
@@ -221,6 +226,7 @@ export default function RunsPage() {
         requires_approval: requiresApproval,
         planning_enabled: planningEnabled,
         critic_enabled: criticEnabled,
+        profile_id: profileId || null,
       });
       setGoalInput("");
       setRequiresApproval(false);
@@ -315,6 +321,21 @@ export default function RunsPage() {
                 </button>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  aria-label="Agent profile"
+                  value={profileId}
+                  onChange={(e) => setProfileId(e.target.value)}
+                  className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5"
+                >
+                  <option value="">No profile</option>
+                  {profiles
+                    .filter((p) => p.enabled)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                </select>
                 <select
                   aria-label="Provider"
                   value={provider}
@@ -477,6 +498,13 @@ export default function RunsPage() {
               workspaceId={workspaceId}
               canWrite={canWrite}
               currentUserId={me?.user.id ?? ""}
+              canAdmin={["owner", "admin"].includes(activeRole)}
+              onChanged={load}
+              onError={setError}
+              onNotice={setNotice}
+            />
+            <ProfilesPanel
+              profiles={profiles}
               canAdmin={["owner", "admin"].includes(activeRole)}
               onChanged={load}
               onError={setError}
@@ -779,6 +807,236 @@ function MemoriesPanel({
                       >
                         <Trash2 size={12} />
                       </button>
+                    ) : (
+                      <span className="text-zinc-600">—</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ProfilesPanel({
+  profiles,
+  canAdmin,
+  onChanged,
+  onError,
+  onNotice,
+}: {
+  profiles: AgentProfile[];
+  canAdmin: boolean;
+  onChanged: () => Promise<void>;
+  onError: (message: string) => void;
+  onNotice: (message: string) => void;
+}) {
+  const [name, setName] = useState("");
+  const [instructions, setInstructions] = useState("");
+  const [allowedTools, setAllowedTools] = useState("");
+  const [agentType, setAgentType] = useState("general");
+  const [maxSteps, setMaxSteps] = useState("20");
+  const [planning, setPlanning] = useState(false);
+  const [critic, setCritic] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  async function createProfile() {
+    if (!name.trim()) return;
+    setBusy(true);
+    try {
+      await api.agentProfileCreate({
+        name: name.trim(),
+        instructions: instructions.trim() || null,
+        allowed_tools: allowedTools.trim()
+          ? allowedTools
+              .split(",")
+              .map((item) => item.trim())
+              .filter(Boolean)
+          : null,
+        agent_type: agentType,
+        max_steps: Number(maxSteps) || 20,
+        planning_enabled: planning,
+        critic_enabled: critic,
+      });
+      setName("");
+      setInstructions("");
+      setAllowedTools("");
+      setMaxSteps("20");
+      setPlanning(false);
+      setCritic(false);
+      onNotice("Profile created.");
+      await onChanged();
+    } catch (err) {
+      onError(err instanceof ApiError ? err.message : "Failed to create profile.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggle(profile: AgentProfile) {
+    try {
+      await api.agentProfileUpdate(profile.id, { enabled: !profile.enabled });
+      onNotice(profile.enabled ? "Profile disabled." : "Profile enabled.");
+      await onChanged();
+    } catch (err) {
+      onError(err instanceof ApiError ? err.message : "Failed to update profile.");
+    }
+  }
+
+  async function remove(profile: AgentProfile) {
+    if (!confirm(`Delete profile "${profile.name}"? Existing runs keep their snapshot.`)) return;
+    try {
+      await api.agentProfileDelete(profile.id);
+      onNotice("Profile deleted.");
+      await onChanged();
+    } catch (err) {
+      onError(err instanceof ApiError ? err.message : "Failed to delete profile.");
+    }
+  }
+
+  return (
+    <section className="mt-8">
+      <div className="mb-3 flex items-center gap-2">
+        <UserCog size={16} className="text-zinc-400" />
+        <h2 className="text-lg font-semibold">Profiles ({profiles.length})</h2>
+      </div>
+      <p className="mb-3 text-xs text-zinc-500">
+        A profile bundles instructions, a tool allowlist, model defaults, budgets, and planning/critic
+        flags. Selecting one when creating a run snapshots it into that run, so later edits do not
+        change existing runs.
+      </p>
+      {canAdmin && (
+        <div className="mb-3 flex flex-wrap items-end gap-2 rounded-lg border border-zinc-800 bg-zinc-900/50 p-3">
+          <input
+            className="w-40 rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-sm focus:outline-none focus:border-brand-500"
+            placeholder="Profile name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+          <input
+            className="min-w-[220px] flex-1 rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-sm focus:outline-none focus:border-brand-500"
+            placeholder="Instructions (optional)"
+            value={instructions}
+            onChange={(e) => setInstructions(e.target.value)}
+          />
+          <input
+            className="w-56 rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-xs"
+            placeholder="Allowed tools, comma separated"
+            value={allowedTools}
+            onChange={(e) => setAllowedTools(e.target.value)}
+          />
+          <select
+            aria-label="Profile agent type"
+            value={agentType}
+            onChange={(e) => setAgentType(e.target.value)}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs"
+          >
+            {["general", "researcher", "coder", "analyst"].map((type) => (
+              <option key={type} value={type}>
+                {type}
+              </option>
+            ))}
+          </select>
+          <label className="text-xs text-zinc-400">
+            Steps
+            <input
+              type="number"
+              min={1}
+              max={100}
+              value={maxSteps}
+              onChange={(e) => setMaxSteps(e.target.value)}
+              className="ml-1 w-16 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5"
+            />
+          </label>
+          <label className="flex items-center gap-1 text-zinc-400">
+            <input type="checkbox" checked={planning} onChange={(e) => setPlanning(e.target.checked)} />
+            Plan
+          </label>
+          <label className="flex items-center gap-1 text-zinc-400">
+            <input type="checkbox" checked={critic} onChange={(e) => setCritic(e.target.checked)} />
+            Critic
+          </label>
+          <button
+            onClick={createProfile}
+            disabled={busy || !name.trim()}
+            className="btn disabled:opacity-50"
+          >
+            {busy ? <Loader2 className="w-4 h-4" /> : <Plus size={14} />} Add profile
+          </button>
+        </div>
+      )}
+      {profiles.length === 0 ? (
+        <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-6 text-center text-sm text-zinc-500">
+          No profiles yet.
+        </div>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-900/50">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-zinc-800 bg-zinc-900">
+                <th className="p-2 font-medium text-zinc-400">Name</th>
+                <th className="p-2 font-medium text-zinc-400">Type</th>
+                <th className="p-2 font-medium text-zinc-400">Allowed tools</th>
+                <th className="p-2 font-medium text-zinc-400">Model</th>
+                <th className="p-2 font-medium text-zinc-400">Steps</th>
+                <th className="p-2 font-medium text-zinc-400">Flags</th>
+                <th className="p-2 font-medium text-zinc-400">Status</th>
+                <th className="p-2 font-medium text-zinc-400">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-800">
+              {profiles.map((profile) => (
+                <tr key={profile.id}>
+                  <td className="p-2 text-zinc-200">
+                    {profile.name}
+                    {profile.instructions && (
+                      <span className="block max-w-xs truncate text-[10px] text-zinc-500" title={profile.instructions}>
+                        {profile.instructions}
+                      </span>
+                    )}
+                  </td>
+                  <td className="p-2 text-zinc-400">{profile.agent_type}</td>
+                  <td className="p-2 font-mono text-zinc-500">
+                    {profile.allowed_tools ? profile.allowed_tools.join(", ") : "all"}
+                  </td>
+                  <td className="p-2 text-zinc-400">{profile.model ?? "default"}</td>
+                  <td className="p-2 text-zinc-400">{profile.max_steps}</td>
+                  <td className="p-2 text-zinc-500">
+                    {[profile.planning_enabled ? "plan" : null, profile.critic_enabled ? "critic" : null]
+                      .filter(Boolean)
+                      .join(" · ") || "—"}
+                  </td>
+                  <td className="p-2">
+                    <span
+                      className={`px-1.5 py-0.5 rounded border text-[10px] ${
+                        profile.enabled
+                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                          : "border-zinc-600 text-zinc-400"
+                      }`}
+                    >
+                      {profile.enabled ? "enabled" : "disabled"}
+                    </span>
+                  </td>
+                  <td className="p-2">
+                    {canAdmin ? (
+                      <div className="flex gap-1">
+                        <button
+                          onClick={() => toggle(profile)}
+                          className="rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-800"
+                        >
+                          {profile.enabled ? "Disable" : "Enable"}
+                        </button>
+                        <button
+                          onClick={() => remove(profile)}
+                          aria-label="Delete profile"
+                          className="rounded border border-red-500/30 p-1 text-red-300 hover:bg-red-500/10"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
                     ) : (
                       <span className="text-zinc-600">—</span>
                     )}

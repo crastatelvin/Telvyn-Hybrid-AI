@@ -214,3 +214,45 @@ async def test_agent_memory_isolation_is_enforced(pg_stack):
         with pytest.raises(DBAPIError):
             await session.flush()
         await session.rollback()
+
+
+async def test_agent_profile_isolation_is_enforced(pg_stack):
+    app, client_a, client_b = pg_stack
+    suffix = uuid.uuid4().hex[:8]
+    reg_a = await register(client_a, email=f"rls-prof-a-{suffix}@example.com")
+    reg_b = await register(client_b, email=f"rls-prof-b-{suffix}@example.com")
+    org_a, org_b = uuid.UUID(reg_a["active_org_id"]), uuid.UUID(reg_b["active_org_id"])
+    user_a = uuid.UUID(reg_a["user"]["id"])
+
+    created = await client_a.post(
+        "/api/v1/agents/profiles",
+        json={"name": f"tenant-a-profile-{suffix}", "instructions": "tenant a only"},
+        headers=csrf_headers(client_a),
+    )
+    assert created.status_code == 201, created.text
+    profile_id = uuid.UUID(created.json()["id"])
+
+    listing = await client_b.get(
+        "/api/v1/agents/profiles", headers=csrf_headers(client_b)
+    )
+    assert listing.status_code == 200
+    assert listing.json() == []
+
+    denied = await client_b.get(
+        f"/api/v1/agents/profiles/{profile_id}", headers=csrf_headers(client_b)
+    )
+    assert denied.status_code == 404
+
+    from app.services.agents.models import AgentProfile
+
+    sessionmaker = app.state.sessionmaker
+    async with tenant_scope(org_id=org_a, user_id=user_a), sessionmaker() as session:
+        rows = (await session.execute(select(AgentProfile))).scalars().all()
+        assert [row.id for row in rows] == [profile_id]
+
+    async with tenant_scope(org_id=org_b), sessionmaker() as session:
+        assert (await session.execute(select(AgentProfile))).scalars().all() == []
+        session.add(AgentProfile(org_id=org_a, name=f"cross-tenant-{suffix}"))
+        with pytest.raises(DBAPIError):
+            await session.flush()
+        await session.rollback()

@@ -295,6 +295,42 @@ class AgentSchedule(Base):
     )
 
 
+class AgentProfile(Base):
+    """Reusable agent configuration: instructions, tool allowlist, and defaults."""
+
+    __tablename__ = "agent_profiles"
+    __table_args__ = (
+        UniqueConstraint("org_id", "name", name="uq_agent_profile_org_name"),
+        Index("ix_agent_profiles_org_enabled", "org_id", "enabled"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("orgs.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(80))
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    agent_type: Mapped[str] = mapped_column(String(60), default="general")
+    instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provider: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    # None means "every tool available to the user/workspace".
+    allowed_tools: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    max_steps: Mapped[int] = mapped_column(Integer, default=20)
+    max_tokens: Mapped[int] = mapped_column(Integer, default=100000)
+    max_cost_usd: Mapped[float | None] = mapped_column(nullable=True)
+    planning_enabled: Mapped[bool] = mapped_column(default=False)
+    critic_enabled: Mapped[bool] = mapped_column(default=False)
+    enabled: Mapped[bool] = mapped_column(default=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class AgentCheckpoint(Base):
     """Durable LangGraph checkpoint blobs, one row per graph superstep."""
 

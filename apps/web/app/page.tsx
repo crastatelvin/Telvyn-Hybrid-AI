@@ -40,7 +40,7 @@ const PROVIDERS = [
 
 const STATS = [
   { to: 27, suffix: "", label: "provider adapters behind one encrypted vault" },
-  { to: 23, suffix: "", label: "tables under PostgreSQL row-level security" },
+  { to: 24, suffix: "", label: "tables under PostgreSQL row-level security" },
   { to: 7, suffix: "", label: "BYOK embedding ecosystems, plus local" },
   { to: 0, suffix: "", label: "trackers, ads, or shared API keys" },
 ];

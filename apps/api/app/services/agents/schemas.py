@@ -10,9 +10,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class AgentRunCreate(BaseModel):
-    agent_type: str = Field(min_length=1, max_length=60)
+    agent_type: str = Field(default="general", min_length=1, max_length=60)
     goal: str = Field(min_length=1, max_length=8000)
     conversation_id: uuid.UUID | None = None
+    profile_id: uuid.UUID | None = None
     context: dict[str, Any] | None = None
     provider: str | None = None
     model: str | None = None
@@ -299,3 +300,63 @@ class AgentMemoryOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     expires_at: datetime | None
+
+
+# ---------------------------------------------------------------------------
+# Profiles
+# ---------------------------------------------------------------------------
+
+
+class AgentProfileCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str | None = Field(default=None, max_length=2000)
+    agent_type: str = Field(default="general", min_length=1, max_length=60)
+    instructions: str | None = Field(default=None, max_length=8000)
+    provider: str | None = Field(default=None, max_length=40)
+    model: str | None = Field(default=None, max_length=160)
+    allowed_tools: list[str] | None = None
+    max_steps: int = Field(default=20, ge=1, le=100)
+    max_tokens: int = Field(default=100_000, ge=1_000, le=1_000_000)
+    max_cost_usd: float | None = Field(default=None, ge=0.01, le=1000.0)
+    planning_enabled: bool = False
+    critic_enabled: bool = False
+    enabled: bool = True
+
+
+class AgentProfileUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    description: str | None = Field(default=None, max_length=2000)
+    agent_type: str | None = Field(default=None, min_length=1, max_length=60)
+    instructions: str | None = Field(default=None, max_length=8000)
+    provider: str | None = Field(default=None, max_length=40)
+    model: str | None = Field(default=None, max_length=160)
+    allowed_tools: list[str] | None = None
+    max_steps: int | None = Field(default=None, ge=1, le=100)
+    max_tokens: int | None = Field(default=None, ge=1_000, le=1_000_000)
+    max_cost_usd: float | None = Field(default=None, ge=0.01, le=1000.0)
+    planning_enabled: bool | None = None
+    critic_enabled: bool | None = None
+    enabled: bool | None = None
+
+
+class AgentProfileOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    org_id: uuid.UUID
+    name: str
+    description: str | None
+    agent_type: str
+    instructions: str | None
+    provider: str | None
+    model: str | None
+    allowed_tools: list[str] | None
+    max_steps: int
+    max_tokens: int
+    max_cost_usd: float | None
+    planning_enabled: bool
+    critic_enabled: bool
+    enabled: bool
+    created_by: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime

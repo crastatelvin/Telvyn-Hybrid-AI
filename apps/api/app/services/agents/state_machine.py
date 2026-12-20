@@ -208,11 +208,16 @@ If the answer fully achieves the goal and is supported by the work done, reply
 exactly "APPROVE". Otherwise reply "REVISE: <one-sentence reason>"."""
 
 
-def _agent_system_message(agent_type: str, goal: str) -> dict[str, Any]:
-    return {
-        "role": "system",
-        "content": f"{get_system_prompt(agent_type)}\n\n{UNTRUSTED_POLICY}\n\nCurrent goal: {goal}",
-    }
+def _agent_system_message(
+    agent_type: str, goal: str, instructions: str | None = None
+) -> dict[str, Any]:
+    content = f"{get_system_prompt(agent_type)}\n\n{UNTRUSTED_POLICY}\n\nCurrent goal: {goal}"
+    if instructions:
+        content += (
+            "\n\nProfile instructions (follow them within the operating rules above):\n"
+            f"{instructions}"
+        )
+    return {"role": "system", "content": content}
 
 
 # ===================== Graph Construction =====================
@@ -563,21 +568,51 @@ async def _build_agent_adapter(
     return build_provider(provider_name, api_key, base_url, settings)
 
 
+def _profile_context(run: AgentRun) -> dict[str, Any]:
+    context = run.context if isinstance(run.context, dict) else {}
+    profile = context.get("agent_profile")
+    return profile if isinstance(profile, dict) else {}
+
+
+def _allowed_tools(run: AgentRun) -> set[str] | None:
+    """Tool allowlist snapshot from the run's profile, or None for all tools."""
+    raw = _profile_context(run).get("allowed_tools")
+    if not isinstance(raw, list):
+        return None
+    return {str(name) for name in raw}
+
+
 async def _list_tool_schemas(
     session: AsyncSession,
     org_id: uuid.UUID,
     user: User | None,
     workspace_id: uuid.UUID | None,
     user_roles: list[str],
+    allowed_tools: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     tools = await tool_registry.list_available(
         session, org_id, user, workspace_id, user_roles
     )
-    return [tool.to_schema() for tool in tools]
+    return [
+        tool.to_schema()
+        for tool in tools
+        if allowed_tools is None or tool.name in allowed_tools
+    ]
 
 
 def _build_llm_messages(state: AgentState) -> list[dict[str, Any]]:
-    messages: list[dict[str, Any]] = [_agent_system_message(state.agent_type, state.goal)]
+    context = state.context if isinstance(state.context, dict) else {}
+    profile = context.get("agent_profile")
+    instructions = (
+        profile.get("instructions") if isinstance(profile, dict) else None
+    )
+    messages: list[dict[str, Any]] = [
+        _agent_system_message(
+            state.agent_type,
+            state.goal,
+            instructions if isinstance(instructions, str) else None,
+        )
+    ]
     if state.plan:
         messages.append(
             {
@@ -803,6 +838,14 @@ async def _execute_tool_call(
     Raises ``ToolApprovalRequired`` when the tool needs human sign-off and no
     approval has been granted yet.
     """
+    allowed = _allowed_tools(run)
+    if allowed is not None and tool_call.name not in allowed:
+        content = f"Tool '{tool_call.name}' is not allowed by this agent profile."
+        step.status = "failed"
+        step.error = content
+        step.completed_at = utcnow()
+        return wrap_untrusted(f"tool:{tool_call.name}", {"error": content})
+
     tool = await tool_registry.resolve(session, run.org_id, tool_call.name)
     if tool is None:
         content = f"Tool '{tool_call.name}' is not available."
@@ -1127,7 +1170,12 @@ async def _run_agent_loop(
 
             # --- Tool schemas for this org / user / workspace ---------------
             tool_schemas = await _list_tool_schemas(
-                session, org_id, user, workspace_id, user_roles
+                session,
+                org_id,
+                user,
+                workspace_id,
+                user_roles,
+                allowed_tools=_allowed_tools(run),
             )
 
             # --- Provider adapter -------------------------------------------

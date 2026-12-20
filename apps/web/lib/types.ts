@@ -350,6 +350,27 @@ export type AgentRunDetail = AgentRun & {
   steps: AgentStep[];
 };
 
+export type AgentProfile = {
+  id: string;
+  org_id: string;
+  name: string;
+  description: string | null;
+  agent_type: string;
+  instructions: string | null;
+  provider: string | null;
+  model: string | null;
+  allowed_tools: string[] | null;
+  max_steps: number;
+  max_tokens: number;
+  max_cost_usd: number | null;
+  planning_enabled: boolean;
+  critic_enabled: boolean;
+  enabled: boolean;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
 export type AgentSchedule = {
   id: string;
   org_id: string;
