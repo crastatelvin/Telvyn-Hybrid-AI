@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import logging
 import re
 import uuid
 from abc import ABC, abstractmethod
@@ -57,6 +58,8 @@ from app.services.audit import record_audit
 
 MAX_SOURCE_CHARS = 200_000
 MAX_TOOL_RESULT_CHARS = 200_000
+
+logger = logging.getLogger(__name__)
 
 
 class ToolError(Exception):
@@ -189,6 +192,43 @@ class ToolRegistry:
                 wrapped, user_roles, workspace_id, wrapped.allowed_workspaces
             ):
                 available.append(wrapped)
+
+        mcp_rows = list(
+            (
+                await session.execute(
+                    select(AgentTool).where(
+                        AgentTool.org_id == org_id,
+                        AgentTool.enabled.is_(True),
+                        AgentTool.kind == "mcp",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if mcp_rows:
+            from app.services.agents.mcp import (
+                McpError,
+                McpToolAdapter,
+                list_mcp_tools,
+            )
+
+            mcp_settings = get_settings()
+            for row in mcp_rows:
+                try:
+                    server_tools = await list_mcp_tools(row, mcp_settings)
+                except (McpError, ToolError, OSError) as exc:
+                    logger.warning("MCP server %s unavailable: %s", row.name, exc)
+                    continue
+                for server_tool in server_tools:
+                    wrapped_mcp = McpToolAdapter(row, server_tool)
+                    if self._check_permissions(
+                        wrapped_mcp,
+                        user_roles,
+                        workspace_id,
+                        wrapped_mcp.allowed_workspaces,
+                    ):
+                        available.append(wrapped_mcp)
         return available
 
     async def resolve(
@@ -197,7 +237,7 @@ class ToolRegistry:
         org_id: uuid.UUID,
         name: str,
     ) -> BaseTool | None:
-        """Resolve a built-in tool or an enabled custom tool row by name."""
+        """Resolve a built-in tool, a custom HTTP row, or an MCP server tool."""
         tool = self._tools.get(name)
         if tool is not None:
             return tool
@@ -210,9 +250,43 @@ class ToolRegistry:
                 )
             )
         ).scalar_one_or_none()
-        if row is None or row.kind != "custom":
+        if row is not None and row.kind == "custom":
+            return DatabaseHttpTool(row)
+        if not name.startswith("mcp__"):
             return None
-        return DatabaseHttpTool(row)
+
+        from app.services.agents.mcp import (
+            McpError,
+            McpToolAdapter,
+            list_mcp_tools,
+            parse_server_name,
+        )
+
+        server_name = parse_server_name(name)
+        if not server_name:
+            return None
+        server = (
+            await session.execute(
+                select(AgentTool).where(
+                    AgentTool.org_id == org_id,
+                    AgentTool.name == server_name,
+                    AgentTool.enabled.is_(True),
+                    AgentTool.kind == "mcp",
+                )
+            )
+        ).scalar_one_or_none()
+        if server is None:
+            return None
+        try:
+            server_tools = await list_mcp_tools(server, get_settings())
+        except (McpError, ToolError, OSError) as exc:
+            logger.warning("MCP server %s unavailable: %s", server.name, exc)
+            return None
+        for server_tool in server_tools:
+            adapter = McpToolAdapter(server, server_tool)
+            if adapter.name == name:
+                return adapter
+        return None
 
     @staticmethod
     def _check_permissions(

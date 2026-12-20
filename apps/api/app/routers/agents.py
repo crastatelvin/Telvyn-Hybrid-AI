@@ -88,6 +88,10 @@ def _require_writer(context: ContextDep) -> None:
 
 def _validated_tool_config(kind: str, config: dict[str, Any] | None) -> dict[str, Any] | None:
     try:
+        if kind == "mcp":
+            from app.services.agents.mcp import validate_mcp_config
+
+            return validate_mcp_config(config)
         return validate_custom_tool_config(kind, config)
     except ToolError as exc:
         raise HTTPException(status_code=400, detail=exc.message) from exc
@@ -954,6 +958,10 @@ async def create_tool(
 ):
     """Register a new tool (admin only)."""
     context.require_role("owner", "admin")
+    if payload.kind == "mcp" and "__" in payload.name:
+        raise HTTPException(
+            status_code=400, detail="MCP server names cannot contain '__'"
+        )
 
     stmt = select(AgentTool).where(
         AgentTool.org_id == context.org.id,

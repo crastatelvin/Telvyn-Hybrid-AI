@@ -2329,6 +2329,45 @@ class TestAgentAPI:
         )
         assert invalid.status_code == 409
 
+    async def test_mcp_tool_registration_validation(
+        self,
+        client: httpx.AsyncClient,
+        auth_headers: dict,
+    ):
+        payload = {
+            "name": "demo_mcp",
+            "label": "Demo MCP",
+            "description": "An MCP server",
+            "kind": "mcp",
+            "config": {
+                "command": "python",
+                "args": ["-c", "print(1)"],
+                "env": {"TOKEN": "{demo_token}"},
+            },
+        }
+        created = await client.post(
+            "/api/v1/agents/tools", json=payload, headers=auth_headers
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["config"]["command"] == "python"
+        assert created.json()["config"]["env"] == {"TOKEN": "{demo_token}"}
+
+        invalid = await client.post(
+            "/api/v1/agents/tools",
+            json={**payload, "name": "bad_mcp", "config": {"args": []}},
+            headers=auth_headers,
+        )
+        assert invalid.status_code == 400
+        assert "command" in invalid.text
+
+        reserved = await client.post(
+            "/api/v1/agents/tools",
+            json={**payload, "name": "bad__server"},
+            headers=auth_headers,
+        )
+        assert reserved.status_code == 400
+        assert "__" in reserved.text
+
     async def test_viewer_cannot_create_or_execute_runs(
         self,
         client: httpx.AsyncClient,
