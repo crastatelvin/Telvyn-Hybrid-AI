@@ -4,7 +4,7 @@
 
 # TELVYN
 
-### A self-hosted, multi-tenant AI workspace with your own keys
+### Chat, search, graph, and agents. On your models. In your stack.
 
 [![Next.js 15](https://img.badges.sh/Next.js-15-000000?logo=nextdotjs&logoColor=white)](https://nextjs.org)
 [![FastAPI](https://img.badges.sh/FastAPI-0.115-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
@@ -23,20 +23,24 @@
 
 ## What Telvyn is
 
-Telvyn is a multi-tenant AI workspace you host yourself. It brings three kinds
-of intelligence into one place:
+Telvyn is a self-hosted, multi-tenant AI workspace for teams that want their own
+models and their own data plane:
 
 - **Chat grounded in your documents** — 27 BYOK provider adapters (or local
   Ollama / LM Studio / llama.cpp), streaming answers, and hybrid retrieval over
   your corpus with citation cards.
+- **Search across your corpus** — vector + full-text hybrid retrieval with
+  optional graph expansion, exposed in chat, the documents page, and workspace
+  search endpoints.
 - **A knowledge graph** — entities extracted into Neo4j Community, linked,
   expanded multi-hop, and injected into chat as Graph RAG context, with an
   explorer to inspect what was stored.
-- **Guarded autonomous agents** — durable runs with a Postgres checkpointer,
-  lease-fenced async execution with retries and stale-run recovery, human pause/continue steering, per-run budgets with per-model pricing, human approval gates with expiry and high-risk role separation, optional planner/reflector/critic reasoning, replay, cron schedules, explicit
-  consent-gated memory with delete controls, conversation history and
-  summaries, live SSE progress, and a run inspector for every step and tool
-  call.
+- **Guarded autonomous agents** — durable, lease-fenced runs with retries and
+  stale-run recovery; per-run, per-organization, and per-workspace budgets with
+  per-model pricing; expiring approve/deny gates; pause/continue steering;
+  planning, reflection, and critic passes; consent-gated memory; read-only
+  sub-agents; MCP and custom HTTP tools; SSE progress; and a run inspector for
+  every step and tool call.
 
 Provider keys are encrypted with AES-256-GCM envelope encryption and never
 shared across tenants. PostgreSQL row-level security sits under the
